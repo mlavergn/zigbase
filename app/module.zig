@@ -6,6 +6,7 @@
 //! `main.zig` imports it, over `linkApp`'s app barrel.
 
 const std = @import("std");
+const log = std.log.scoped(.zigbase_app_module);
 
 /// The app's window: the greeting, centered.
 pub const Window = @import("window.zig").Window;
@@ -14,5 +15,7 @@ pub const Window = @import("window.zig").Window;
 // Unit Tests
 
 test {
+    // Nothing here does I/O to trace.
+    _ = log;
     std.testing.refAllDecls(@This());
 }

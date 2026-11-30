@@ -21,7 +21,10 @@ pub const Client = struct {
     /// - Returns: an initialized `Client`; the error union is reserved for the
     ///   lifecycle convention and yields no error today.
     pub fn init(allocator: std.mem.Allocator, io: std.Io) !Self {
-        return Self{ .allocator = allocator, .io = io };
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
+        const self = Self{ .allocator = allocator, .io = io };
+        return self;
     }
 
     /// Releases the client. The message belongs to the `mod.Base` that made it
@@ -29,6 +32,8 @@ pub const Client = struct {
     ///
     /// - `self`: the client to tear down.
     pub fn deinit(self: *Self) void {
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
         _ = self;
     }
 

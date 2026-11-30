@@ -10,9 +10,9 @@ is not a product — nothing here should grow a feature that a clone would have 
 delete. Every body is a placeholder around "Hello World"; a clone replaces them and
 keeps the shape.
 
-A clone with no GUI deletes `app/`, the `-Dapp` block and its helpers in `build.zig`
-(`Config.addApp`, the GUI test module), the `ziggui` dependency, and the `app`
-Makefile targets.
+A clone with no GUI deletes `app/`, the GUI section of `Config.addFrontEnds` and its
+helper in `build.zig` (`Config.addApp`), the `ziggui` dependency
+and the `app` Makefile targets.
 
 `app/` stays as minimal as `cli/` and `web/`: one window, no icon (`AppBundle`'s
 `.icns`/`.png` are null; a clone adds its own), and no menus, settings,
@@ -29,7 +29,7 @@ not root at `module.zig`) — keep it in step with the barrel.
   require it).
 - **Never add a third-party dependency.** Local (first-party) dependencies are fine. `.dependencies` holds:
   - `zigbuildx` (`Deps`, `Xcode`, `App`, `Docs`): build-only, imported by `build.zig` and never by the module, pinned by `.url` + `.hash`, never `.path`.
-  - `ziggui`: a sibling `.path` (`../ziggui`) with `.clone`, which `Deps.cloneMissing` clones when missing. Only `app/` imports it.
+  - `ziggui`: a sibling `.path` (`../ziggui`) with `.clone` and `.lazy = true`, which `Deps.cloneMissing` clones when missing (behind `b.isRoot()`). It is wired only in `Config.addFrontEnds`, also behind `b.isRoot()` (ZIG B.4.e). `addApp` reaches ziggui's `build.zig` through `zigbuildx.Deps.lazyImport`, never `@import("ziggui")`. Only `app/` imports it. Never pass `--fork` for it: a fork replaces only `.url` + `.hash` dependencies and fails on a `.path`.
   - SDL3 is ziggui's own third-party dependency, the one exception. It is lazy and fetched only through `linkApp`, under `-Dapp`, so a plain `zig build` or `test` never fetches it.
 - **macOS 26.0 is the floor** (`macos_min` in `build.zig`, a full semver: `26.0.0`). `zigbuildx.Xcode.standardTargetOptions`
   stamps it on every artifact; `-Dmacos-min` may raise it, and `Config.checkMacosFloor` fails
@@ -75,7 +75,8 @@ Gotchas:
   belong to only one module.
 - `build.zig` keeps behavior on `Config` (C.1.a): the free `build` function
   Zig requires calls `Config` methods (`checkMacosFloor`, `addTestModule`,
-  `addTestRun`, `addApp`). New build helpers go there too.
+  `addTestRun`, `addFrontEnds`, `addApp`). New build helpers go there too; front-end
+  steps go in `addFrontEnds`, never in `build` directly.
 - `zigbuildx.App.addInstall` writes the bundle's `Info.plist` and the Linux desktop
   entry; don't hand-write either. `cli_name`, `app_name` and `app_identifier` in
   `build.zig` (`zbase`, `ZigBase`, `com.example.zigbase`) are placeholders a clone

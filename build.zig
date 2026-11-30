@@ -22,10 +22,9 @@ const macos_min = "26.0.0";
 const Config = struct {
     const Self = @This();
 
-    /// The package name, from `build.zig.zon`.
+    /// The package name, from `build.zig.zon`: also the library module's
+    /// import name and the library's.
     name: []const u8,
-    /// The library module's import name.
-    mod_name: []const u8,
     /// The CLI executable's name.
     cli_name: []const u8,
     /// The web console executable's name.
@@ -38,8 +37,6 @@ const Config = struct {
     module_source_file: std.Build.LazyPath,
     /// The CLI's root source file.
     cli_source_file: std.Build.LazyPath,
-    /// The package version, from `build.zig.zon`.
-    version: std.SemanticVersion,
 
     /// Fails the build when the target is macOS with a floor below `macos_min`,
     /// whether `-Dmacos-min` or `-Dtarget`'s own version set it.
@@ -78,7 +75,7 @@ const Config = struct {
             .optimize = self.optimize,
         });
         test_module.addImport("config", config_module);
-        test_module.addImport(self.mod_name, module);
+        test_module.addImport(self.name, module);
         return test_module;
     }
 
@@ -118,7 +115,10 @@ const Config = struct {
         lib: *std.Build.Step.Compile,
         ziggui_dep: *std.Build.Dependency,
     ) !void {
-        const ziggui_build = @import("ziggui");
+        // ziggui's `build.zig`, for `linkApp`; null, with a warning, while the
+        // sibling is missing. `@import("build.zig")` is this file's struct, the
+        // one asking, which `@This()` inside `Config` is not.
+        const ziggui_build = zigbuildx.Deps.lazyImport(b, @import("build.zig"), "ziggui") orelse return;
         // An explicit macOS target needs the SDK spelled out.
         const xcode = try zigbuildx.Xcode.initFor(b, self.target);
         const ziggui_app_module = ziggui_build.linkApp(ziggui_dep, .{
@@ -137,7 +137,7 @@ const Config = struct {
             }),
         });
         exe.root_module.addImport("config", config_module);
-        exe.root_module.addImport(self.mod_name, module);
+        exe.root_module.addImport(self.name, module);
         exe.root_module.addImport("ziggui", ziggui_app_module);
         exe.root_module.linkLibrary(lib);
 
@@ -153,28 +153,134 @@ const Config = struct {
         b.step("app", "Build the native app (with -Dapp)").dependOn(install);
         b.getInstallStep().dependOn(install);
     }
+
+    /// Declares the front ends: the CLI (`cli`, `run`), the web console
+    /// (`web`, `serve`), the native app (`app`, with `-Dapp`), and their test
+    /// binaries on `tests_step`. Called only when zigbase is the root package,
+    /// so a project taking it for the library never needs `cli/`, `web/`,
+    /// `app/` or ziggui (ZIGSTYLE B.4.e).
+    ///
+    /// - `self`: the build's configuration.
+    /// - `b`: the build graph.
+    /// - `config_module`: the `config` options module.
+    /// - `module`: the zigbase library module.
+    /// - `lib`: the static library.
+    /// - `tests_step`: the `test` step.
+    /// - `test_filters`: `-Dtest-filter`, or empty to run every test.
+    /// - Returns: nothing; propagates `error.LazyDependencyNeeded` and macOS SDK
+    ///   resolution failure.
+    fn addFrontEnds(
+        self: *const Self,
+        b: *std.Build,
+        config_module: *std.Build.Module,
+        module: *std.Build.Module,
+        lib: *std.Build.Step.Compile,
+        tests_step: *std.Build.Step,
+        test_filters: []const []const u8,
+    ) !void {
+        // ---------------------------------------------------------------------
+        // CLI
+
+        const cli = b.addExecutable(.{
+            .name = self.cli_name,
+            .root_module = b.createModule(.{
+                .root_source_file = self.cli_source_file,
+                .target = self.target,
+                .optimize = self.optimize,
+            }),
+        });
+        cli.root_module.addImport("config", config_module);
+        cli.root_module.addImport(self.name, module);
+        cli.root_module.linkLibrary(lib);
+
+        // One install, shared by the default install step and `cli`.
+        const cli_install = b.addInstallArtifact(cli, .{});
+        b.getInstallStep().dependOn(&cli_install.step);
+        const cli_step = b.step("cli", "Build the CLI app");
+        cli_step.dependOn(&cli_install.step);
+
+        const cli_run = b.addRunArtifact(cli);
+        // Run from the installation directory.
+        cli_run.step.dependOn(b.getInstallStep());
+        // Support arguments like: `zig build run -- argA argB`
+        cli_run.addPassthruArgs();
+
+        const run_step = b.step("run", "Run the CLI app");
+        run_step.dependOn(&cli_run.step);
+
+        addTestRun(b, tests_step, test_filters, self.addTestModule(b, config_module, module, "cli/module.zig"));
+
+        // ---------------------------------------------------------------------
+        // Web console
+
+        const web = b.addExecutable(.{
+            .name = self.web_name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("web/main.zig"),
+                .target = self.target,
+                .optimize = self.optimize,
+            }),
+        });
+        web.root_module.addImport("config", config_module);
+        web.root_module.addImport(self.name, module);
+        web.root_module.linkLibrary(lib);
+
+        const web_install = b.addInstallArtifact(web, .{});
+        b.getInstallStep().dependOn(&web_install.step);
+        const web_step = b.step("web", "Build the web console");
+        web_step.dependOn(&web_install.step);
+
+        const web_run = b.addRunArtifact(web);
+        web_run.step.dependOn(b.getInstallStep());
+        web_run.addPassthruArgs();
+
+        const web_run_step = b.step("serve", "Run the web console");
+        web_run_step.dependOn(&web_run.step);
+
+        addTestRun(b, tests_step, test_filters, self.addTestModule(b, config_module, module, "web/module.zig"));
+
+        // ---------------------------------------------------------------------
+        // GUI
+
+        // The native app (`app/`), drawn by ziggui. Its modules build and test
+        // headless on ziggui's core barrel; the executable, which links SDL3
+        // through ziggui's `linkApp`, is configured only with `-Dapp`, so a
+        // plain `zig build` never fetches SDL.
+        const ziggui_dep = try b.dependencyLazy("ziggui", .{
+            .target = self.target,
+            .optimize = self.optimize,
+        });
+
+        const gui_tests_module = self.addTestModule(b, config_module, module, "app/module.zig");
+        gui_tests_module.addImport("ziggui", ziggui_dep.module("ziggui"));
+        addTestRun(b, tests_step, test_filters, gui_tests_module);
+
+        if (b.option(bool, "app", "Build the native app (fetches and builds SDL3)") orelse false) {
+            try self.addApp(b, config_module, module, lib, ziggui_dep);
+        }
+    }
 };
 
 /// Declares the build graph for the zigbase library, CLI, web console, native
 /// app, tests, and docs.
 ///
 /// Serves as the entry point the Zig build runner invokes to wire up every
-/// build step consumers rely on — `lib`, `cli`, `run`, `web`, `serve`, `test`,
-/// `docs`, `docs-serve`, and with `-Dapp` `app` — plus the standard target, optimize, and
+/// build step consumers rely on — `lib`, `test`, `docs`, `docs-serve`, and,
+/// when zigbase is the root package, `cli`, `run`, `web`, `serve` and with
+/// `-Dapp` `app` — plus the standard target, optimize, and
 /// test-filter options, and `-Dmacos-min`. On macOS it adds the resolved SDK
 /// framework path so linking succeeds. Called once per build invocation.
 ///
 /// - `b`: the build graph the steps and options are registered on.
 /// - Returns: nothing on success; propagates errors from option parsing,
-///   version parsing, the macOS floor check, and macOS SDK resolution.
+///   the macOS floor check, and macOS SDK resolution.
 pub fn build(b: *std.Build) !void {
-    // Pre-flight: ensure any local dependencies are cloned
-    zigbuildx.Deps.cloneMissing(b, zon);
+    // Pre-flight: ensure any local dependencies are cloned; the root build only.
+    if (b.isRoot()) zigbuildx.Deps.cloneMissing(b, zon);
 
     // Build config
     const cfg = Config{
         .name = @tagName(zon.name),
-        .mod_name = @tagName(zon.name),
         .cli_name = cli_name,
         .web_name = @tagName(zon.name) ++ "-web",
         // `-Dtarget`, plus `-Dmacos-min`: the floor the binaries and the app's Info.plist state.
@@ -182,7 +288,6 @@ pub fn build(b: *std.Build) !void {
         .optimize = b.standardOptimizeOption(.{}),
         .module_source_file = b.path("src/module.zig"),
         .cli_source_file = b.path("cli/main.zig"),
-        .version = try std.SemanticVersion.parse(zon.version),
     };
 
     try cfg.checkMacosFloor();
@@ -191,10 +296,6 @@ pub fn build(b: *std.Build) !void {
     const options = b.addOptions();
     // The GUI's name: the bundle, the window title and the desktop entry read it.
     options.addOption([:0]const u8, "app_name", app_name);
-
-    // const app_bundle_id = b.option([]const u8, "appBundleId", "Set the appBundleId to use for sandbox contexts") orelse "com.example";
-    // options.addOption([]const u8, "appBundleId", app_bundle_id);
-    // cfg.app_bundle_id = app_bundle_id;
 
     // Each test binary runs only the tests whose names contain this text.
     const test_filter = b.option([]const u8, "test-filter", "Run unit tests that match filter");
@@ -212,19 +313,18 @@ pub fn build(b: *std.Build) !void {
         .optimize = cfg.optimize,
     });
     module.addImport("config", config_module);
-    module.addIncludePath(b.path("src"));
 
     // -------------------------------------------------------------------------
     // Lib
 
+    // Over `module` itself, which already imports `config`.
     const lib = b.addLibrary(.{ .name = cfg.name, .root_module = module, .linkage = .static });
-    lib.root_module.addImport("config", config_module);
-    lib.root_module.addIncludePath(b.path("src"));
 
-    if (builtin.os.tag == .macos) {
-        var xcode = try zigbuildx.Xcode.init(b);
-        try xcode.resolve();
-        xcode.addFrameworkPath(lib.root_module);
+    // The macOS SDK, resolved once for both libraries that link its frameworks.
+    var xcode: ?zigbuildx.Xcode = if (builtin.os.tag == .macos) try zigbuildx.Xcode.init(b) else null;
+    if (xcode) |*sdk| {
+        try sdk.resolve();
+        sdk.addFrameworkPath(lib.root_module);
     }
 
     const lib_install = b.addInstallArtifact(lib, .{});
@@ -232,107 +332,22 @@ pub fn build(b: *std.Build) !void {
     lib_step.dependOn(&lib_install.step);
 
     // -------------------------------------------------------------------------
-    // CLI
-
-    const cli_module = b.createModule(.{
-        .root_source_file = cfg.cli_source_file,
-        .target = cfg.target,
-        .optimize = cfg.optimize,
-    });
-
-    const cli = b.addExecutable(.{
-        .name = cfg.cli_name,
-        .root_module = cli_module,
-    });
-    cli.root_module.addImport("config", config_module);
-    cli.root_module.addImport(cfg.mod_name, module);
-
-    cli.root_module.addIncludePath(b.path("src"));
-    cli.root_module.linkLibrary(lib);
-
-    // depend on lib being built
-    cli.step.dependOn(&lib.step);
-    b.installArtifact(cli);
-
-    const cli_install = b.addInstallArtifact(cli, .{});
-    const cli_step = b.step("cli", "Build the CLI app");
-    cli_step.dependOn(&cli_install.step);
-
-    // -------------------------------------------------------------------------
-    // Web console
-
-    const web_module = b.createModule(.{
-        .root_source_file = b.path("web/main.zig"),
-        .target = cfg.target,
-        .optimize = cfg.optimize,
-    });
-
-    const web = b.addExecutable(.{
-        .name = cfg.web_name,
-        .root_module = web_module,
-    });
-    web.root_module.addImport("config", config_module);
-    web.root_module.addImport(cfg.mod_name, module);
-    web.root_module.addIncludePath(b.path("src"));
-    web.root_module.linkLibrary(lib);
-
-    web.step.dependOn(&lib.step);
-    b.installArtifact(web);
-
-    const web_install = b.addInstallArtifact(web, .{});
-    const web_step = b.step("web", "Build the web console");
-    web_step.dependOn(&web_install.step);
-
-    const web_run = b.addRunArtifact(web);
-    web_run.step.dependOn(b.getInstallStep());
-    web_run.addPassthruArgs();
-
-    const web_run_step = b.step("serve", "Run the web console");
-    web_run_step.dependOn(&web_run.step);
-
-    // -------------------------------------------------------------------------
-    // GUI
-
-    // The native app (`app/`), drawn by ziggui. Its modules build and test
-    // headless on ziggui's core barrel; the executable, which links SDL3
-    // through ziggui's `linkApp`, is configured only with `-Dapp`, so a plain
-    // `zig build` never fetches SDL.
-    const ziggui_dep = b.dependency("ziggui", .{
-        .target = cfg.target,
-        .optimize = cfg.optimize,
-    });
-
-    if (b.option(bool, "app", "Build the native app (fetches and builds SDL3)") orelse false) {
-        try cfg.addApp(b, config_module, module, lib, ziggui_dep);
-    }
-
-    // -------------------------------------------------------------------------
-    // Run
-
-    const cli_run = b.addRunArtifact(cli);
-
-    // Run step depends on the install step to run from the installation directory
-    cli_run.step.dependOn(b.getInstallStep());
-
-    // Support arguments like: `zig build run -- argA argB`
-    cli_run.addPassthruArgs();
-
-    const run_step = b.step("run", "Run the CLI app");
-    run_step.dependOn(&cli_run.step);
-
-    // -------------------------------------------------------------------------
     // Tests
 
     const tests_step = b.step("test", "Run unit tests");
 
-    // The library, then each executable's barrel as its own module, so each
+    // The library, then each front end's barrel as its own module, so each
     // gets its own compile step. The GUI's is over ziggui's core barrel: no SDL.
     Config.addTestRun(b, tests_step, test_filters, module);
-    Config.addTestRun(b, tests_step, test_filters, cfg.addTestModule(b, config_module, module, "cli/module.zig"));
-    Config.addTestRun(b, tests_step, test_filters, cfg.addTestModule(b, config_module, module, "web/module.zig"));
-    const gui_tests_module = cfg.addTestModule(b, config_module, module, "app/module.zig");
-    gui_tests_module.addImport("ziggui", ziggui_dep.module("ziggui"));
-    Config.addTestRun(b, tests_step, test_filters, gui_tests_module);
+
+    // -------------------------------------------------------------------------
+    // Front ends
+
+    // The CLI, the web console and the GUI. Wired only when zigbase is the
+    // package being built: a project that takes it for the library runs this
+    // `build` too, and must not need `cli/`, `web/`, `app/` or ziggui
+    // (ZIGSTYLE B.4.e).
+    if (b.isRoot()) try cfg.addFrontEnds(b, config_module, module, lib, tests_step, test_filters);
 
     // -------------------------------------------------------------------------
     // Docs
@@ -348,7 +363,6 @@ pub fn build(b: *std.Build) !void {
         .optimize = cfg.optimize,
     });
     docs_mod.addImport("config", config_module);
-    docs_mod.addIncludePath(b.path("src"));
 
     const docs_lib = b.addLibrary(.{
         .name = cfg.name,
@@ -356,11 +370,7 @@ pub fn build(b: *std.Build) !void {
         .linkage = .static,
     });
 
-    if (builtin.os.tag == .macos) {
-        var docs_xcode = try zigbuildx.Xcode.init(b);
-        try docs_xcode.resolve();
-        docs_xcode.addFrameworkPath(docs_lib.root_module);
-    }
+    if (xcode) |*sdk| sdk.addFrameworkPath(docs_lib.root_module);
 
     const docs = b.addInstallDirectory(.{
         .source_dir = docs_lib.getEmittedDocs(),

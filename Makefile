@@ -24,6 +24,10 @@ ZIG_DIRS := src cli web app
 # The released version, read from build.zig.zon (the source of truth).
 VERSION := $(shell sed -n -E 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' build.zig.zon)
 
+# The release tag: `v` plus the version, as zigbuildx and ziggui tag theirs and
+# every `?ref=vX.Y.Z` pin expects.
+TAG := v$(VERSION)
+
 # The native app's name, read from `app_name` in build.zig (the source of truth).
 APP_NAME := $(shell sed -n -E 's/^const app_name = "([^"]+)";.*/\1/p' build.zig)
 
@@ -42,7 +46,7 @@ all: build format test
 # Build
 # ---------------------------------------------
 
-# Build the library and CLI.
+# Build the library, the CLI and the web console.
 build:
 	zig build
 
@@ -124,10 +128,10 @@ docs:
 # Release
 # ---------------------------------------------
 
-# Tag the build.zig.zon version (e.g. 1.0.0) and push it.
+# Tag the build.zig.zon version as $(TAG) (e.g. v1.0.0) and push it.
 tag:
 	@test -n "$(VERSION)" || { echo "❌ could not read .version from build.zig.zon"; exit 1; }
-	git tag -a "$(VERSION)" -m "$(VERSION)"
+	git tag -a "$(TAG)" -m "$(TAG)"
 	git push
 	git push --tags
 

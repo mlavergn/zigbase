@@ -25,33 +25,48 @@ pub const Server = struct {
     /// ephemeral range the OS hands out to outbound connections.
     pub const max_port: u16 = 49151;
 
-    /// Allocator for per-request state.
+    /// Allocator for the greeting and the per-request pages.
     allocator: std.mem.Allocator,
     /// IO interface for the listening socket and its streams.
     io: std.Io,
     /// The loopback address and port the listener binds.
     address: std.Io.net.IpAddress,
+    /// The library value that builds and owns the greeting.
+    base: mod.Base,
 
-    /// Constructs a listener bound to `port` on the loopback address.
+    /// The greeting every page shows, borrowed from `base` and valid until
+    /// `deinit`. Built once in `init` rather than per request: it never changes.
+    message: []const u8 = &.{},
+
+    /// Constructs a listener bound to `port` on the loopback address, holding
+    /// the greeting its pages show.
     ///
-    /// - `allocator`: allocator for per-request state.
+    /// - `allocator`: allocator for the greeting and the per-request pages.
     /// - `io`: IO interface used for the listening socket and its streams.
     /// - `port`: the port to bind, or null to pick one at random so several
     ///   consoles can run side by side without colliding.
-    /// - Returns: an initialized `Server`; propagates address-parsing failures.
+    /// - Returns: an initialized `Server`; propagates address-parsing and
+    ///   allocation failures.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: ?u16) !Self {
-        return Self{
-            .allocator = allocator,
-            .io = io,
-            .address = try std.Io.net.IpAddress.parse(host, port orelse randomPort(io)),
-        };
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
+        // Parsed before `base` exists, so a bad address has nothing to release.
+        const address = try std.Io.net.IpAddress.parse(host, port orelse randomPort(io));
+
+        var self = Self{ .allocator = allocator, .io = io, .address = address, .base = try mod.Base.init(allocator) };
+        errdefer self.base.deinit();
+        self.message = try self.base.getMessage("");
+        return self;
     }
 
-    /// Releases the listener. The socket is owned by `run` for its duration.
+    /// Releases the listener and the greeting it holds. The socket is owned by
+    /// `run` for its duration.
     ///
     /// - `self`: the listener to tear down.
     pub fn deinit(self: *Self) void {
-        _ = self;
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
+        self.base.deinit();
     }
 
     /// Binds the socket and serves connections until the process is stopped.
@@ -159,18 +174,13 @@ pub const Server = struct {
         return self.respondGreeting(request);
     }
 
-    /// Renders the library's greeting as the response body.
+    /// Renders the held greeting as the response body.
     ///
-    /// - `self`: the listener supplying the allocator.
+    /// - `self`: the listener supplying the greeting and the allocator.
     /// - `request`: the request to answer.
     /// - Returns: nothing on success; propagates allocation and write failures.
     fn respondGreeting(self: *const Self, request: *std.http.Server.Request) !void {
-        var base = try mod.Base.init(self.allocator);
-        defer base.deinit();
-
-        const message = try base.getMessage("");
-
-        const html = try self.renderOwned(message);
+        const html = try self.renderOwned(self.message);
         defer self.allocator.free(html);
 
         return request.respond(html, .{
@@ -252,6 +262,13 @@ test "server renders the greeting into the page" {
     defer allocator.free(html);
 
     try std.testing.expect(std.mem.containsAtLeast(u8, html, 1, "<h1>Hello Zig</h1>"));
+}
+
+test "server holds the default greeting" {
+    var server = try Server.init(std.testing.allocator, std.testing.io, 0);
+    defer server.deinit();
+
+    try std.testing.expectEqualStrings("Hello " ++ mod.Base.default_subject, server.message);
 }
 
 test "server defaults to a port in the user range" {

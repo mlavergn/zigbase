@@ -29,7 +29,10 @@ pub const Base = struct {
     /// - Returns: an initialized `Base`; the error union is reserved for the
     ///   lifecycle convention and yields no error today.
     pub fn init(allocator: std.mem.Allocator) !Self {
-        return Self{ .allocator = allocator };
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
+        const self = Self{ .allocator = allocator };
+        return self;
     }
 
     /// Releases the value and the message it holds. Any slice handed out by
@@ -37,6 +40,8 @@ pub const Base = struct {
     ///
     /// - `self`: the value to tear down.
     pub fn deinit(self: *Self) void {
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
         self.allocator.free(self.message);
     }
 

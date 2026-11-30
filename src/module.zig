@@ -4,6 +4,7 @@
 //! import through this module rather than reaching for each other directly.
 
 const std = @import("std");
+const log = std.log.scoped(.zigbase_module);
 const builtin = @import("builtin");
 
 /// Whether this is a debug build.
@@ -28,5 +29,7 @@ pub const test_greeting: []const u8 = "Hello Zig";
 // Unit Tests
 
 test {
+    // Nothing here does I/O to trace.
+    _ = log;
     std.testing.refAllDecls(@This());
 }

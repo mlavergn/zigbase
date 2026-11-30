@@ -39,6 +39,8 @@ pub const Window = struct {
     ///
     /// - `self`: the window to tear down.
     pub fn deinit(self: *Self) void {
+        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
+
         self.base.deinit();
     }
 
@@ -53,7 +55,7 @@ pub const Window = struct {
     /// - Returns: the view.
     pub fn body(self: *Self) ziggui.View {
         return ziggui.VStack(.{
-            ziggui.Text(self.message).size(message_size),
+            ziggui.Text(self.message).font(.system(message_size)),
         }).frameMaxWidth().frameMaxHeight();
     }
 };

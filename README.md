@@ -46,11 +46,15 @@ make install-app  # the app into ~/Applications (Linux: ~/.local/bin + desktop e
 4. Rename the `.<project>_<module>` log scopes.
 5. Rename the executables: `cli_name`, `app_name` and `app_identifier` in
    `build.zig`. The CLI and app names must differ by
-   more than case. No GUI? Delete `app/`, the `-Dapp` block in `build.zig`, the
-   `ziggui` dependency, and the `app` Makefile targets.
+   more than case. No GUI? Delete `app/`, the GUI section of `Config.addFrontEnds`
+   and its helper (`Config.addApp`) in `build.zig`,
+   the `ziggui` dependency, and the `app` Makefile targets.
 
 ## Conventions
 
 Requires Zig 0.17.1 and, on macOS, 26.0 or later. No third-party dependencies;
-first-party ones (zigbuildx, and ziggui for `app/`) are fine. SDL3 arrives through
+first-party ones (zigbuildx, and ziggui for `app/`) are fine. ziggui is a sibling
+checkout (`../ziggui`) that zigbuildx resolves: `Deps.cloneMissing` clones it on
+the first build when missing, and `-Ddist` stages it by hash so a distribution
+build reads nothing outside the project. SDL3 arrives through
 ziggui, and only for `-Dapp` builds.
