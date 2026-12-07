@@ -5,14 +5,11 @@ const builtin = @import("builtin");
 const zon = @import("build.zig.zon");
 const zigbuildx = @import("zigbuildx");
 
-/// The CLI executable's name; a clone renames it. It must differ from
-/// `app_name` by more than case, or the two overwrite each other in `bin/` on
-/// a case-insensitive filesystem (macOS, Windows).
+/// The CLI executable's name; a clone renames it. It must differ from the
+/// app's names (package.zon's `name` and `product_name`) by more than case,
+/// or two overwrite each other in `bin/` on a case-insensitive filesystem
+/// (macOS, Windows).
 const cli_name = "zbase";
-/// The native app's name, and its macOS bundle's; a clone renames it.
-const app_name = "ZigBase";
-/// The app's bundle identifier; a clone renames it.
-const app_identifier = "com.example.zigbase";
 /// The oldest macOS the builds run on, and the lowest `-Dmacos-min` accepts;
 /// a full semantic version, so `std.SemanticVersion.parse` reads it.
 const macos_min = "26.0.0";
@@ -29,6 +26,11 @@ const Config = struct {
     cli_name: []const u8,
     /// The web console executable's name.
     web_name: []const u8,
+    /// What package.zon says (`Package.readInfo`): the app's name and bundle
+    /// identifier (`product_name`, `product_bundle_identifier`), and the
+    /// package `name` its Linux files take. Empty fields when the file does
+    /// not read, which fail only `app` and `package`.
+    package_info: zigbuildx.PackageInfo,
     /// The resolved target, with the macOS floor applied.
     target: std.Build.ResolvedTarget,
     /// The optimize mode.
@@ -94,11 +96,12 @@ const Config = struct {
         tests_step.dependOn(&tests_run.step);
     }
 
-    /// Declares the native app and its `app` step: the executable, over ziggui's
-    /// app barrel (`linkApp`, which links SDL3), installed by the default install
-    /// step. On macOS it is a `ZigBase.app` bundle at the top of the prefix
-    /// (`Info.plist` from build.zig.zon) whose executable carries the linker's
-    /// ad-hoc signature; on Linux `bin/ZigBase` with a desktop entry under `share/`.
+    /// Declares the native app and its `app` and `app-install` steps: the
+    /// executable, over ziggui's app barrel (`linkApp`, which links SDL3),
+    /// installed by the default install step. On macOS it is a `ZigBase.app` bundle at the top of the prefix
+    /// (`Info.plist` from build.zig.zon and package.zon) whose executable
+    /// carries the linker's ad-hoc signature; on Linux `bin/zigbase` with a
+    /// desktop entry under `share/`. Its names are package.zon's.
     ///
     /// - `self`: the build's configuration.
     /// - `b`: the build graph.
@@ -106,7 +109,8 @@ const Config = struct {
     /// - `module`: the zigbase library module.
     /// - `lib`: the library, which carries the macOS frameworks.
     /// - `ziggui_dep`: the ziggui dependency.
-    /// - Returns: nothing; propagates macOS SDK resolution failure.
+    /// - Returns: the app, for the packages, or null while ziggui is missing or
+    ///   package.zon does not name it; propagates macOS SDK resolution failure.
     fn addApp(
         self: *const Self,
         b: *std.Build,
@@ -114,11 +118,17 @@ const Config = struct {
         module: *std.Build.Module,
         lib: *std.Build.Step.Compile,
         ziggui_dep: *std.Build.Dependency,
-    ) !void {
+    ) !?zigbuildx.AppBundle {
+        const app_step = b.step("app", "Build the native app (with -Dapp)");
+        const info = self.package_info;
+        if (info.product_name.len == 0 or info.product_bundle_identifier.len == 0) {
+            app_step.dependOn(&b.addFail("package.zon must set product_name and product_bundle_identifier, which name the app (zig build package says what else is wrong with it)").step);
+            return null;
+        }
         // ziggui's `build.zig`, for `linkApp`; null, with a warning, while the
         // sibling is missing. `@import("build.zig")` is this file's struct, the
         // one asking, which `@This()` inside `Config` is not.
-        const ziggui_build = zigbuildx.Deps.lazyImport(b, @import("build.zig"), "ziggui") orelse return;
+        const ziggui_build = zigbuildx.Deps.lazyImport(b, @import("build.zig"), "ziggui") orelse return null;
         // An explicit macOS target needs the SDK spelled out.
         const xcode = try zigbuildx.Xcode.initFor(b, self.target);
         const ziggui_app_module = ziggui_build.linkApp(ziggui_dep, .{
@@ -128,7 +138,7 @@ const Config = struct {
         });
 
         const exe = b.addExecutable(.{
-            .name = app_name,
+            .name = info.product_name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path("app/main.zig"),
                 .target = self.target,
@@ -141,21 +151,68 @@ const Config = struct {
         exe.root_module.addImport("ziggui", ziggui_app_module);
         exe.root_module.linkLibrary(lib);
 
-        // A macOS `.app`, or on Linux `bin/ZigBase` with its desktop entry.
+        // A macOS `.app`, or on Linux `bin/zigbase` with its desktop entry
+        // (`Name=ZigBase`): the Linux files take the package name.
         const bundle: zigbuildx.AppBundle = .{
-            .name = app_name,
-            .identifier = app_identifier,
+            .name = info.product_name,
+            .identifier = info.product_bundle_identifier,
+            .linux_name = info.name,
             .version = zon.version,
             .exe = exe,
             .comment = zon.description,
         };
-        const install = zigbuildx.App.addInstall(b, bundle, null);
-        b.step("app", "Build the native app (with -Dapp)").dependOn(install);
+        // The `.app` (null off macOS), assembled once for both installs.
+        const bundle_dir = zigbuildx.App.addBundle(b, bundle);
+        const install = zigbuildx.App.addInstall(b, bundle, bundle_dir);
+        app_step.dependOn(install);
         b.getInstallStep().dependOn(install);
+        self.addAppInstall(b, bundle_dir);
+        return bundle;
+    }
+
+    /// Declares the `app-install` step: the macOS bundle copied, for this user,
+    /// into the directory zigbuildx's `Install` gives package.zon's
+    /// `.application` product (`~/Applications`), replacing any copy there.
+    /// It fails off macOS, and when package.zon lists no such product.
+    ///
+    /// - `self`: the build's configuration.
+    /// - `b`: the build graph.
+    /// - `bundle_dir`: the `.app` (`App.addBundle`), null for a target other than macOS.
+    fn addAppInstall(self: *const Self, b: *std.Build, bundle_dir: ?std.Build.LazyPath) void {
+        const step = b.step("app-install", "Install the native app bundle for this user (with -Dapp, on macOS)");
+        const name = self.package_info.product_name;
+        const found = zigbuildx.Install.resolve(b, .{ .name = name, .target = self.target });
+        const directory = found.directory orelse {
+            step.dependOn(&b.addFail(found.problem.?).step);
+            return;
+        };
+        const bundle = bundle_dir orelse {
+            step.dependOn(&b.addFail("app-install installs the macOS bundle; build for macOS, or use make app-install").step);
+            return;
+        };
+        if (builtin.os.tag != .macos) {
+            step.dependOn(&b.addFail("app-install copies the bundle into this user's directory, so it runs on a Mac").step);
+            return;
+        }
+        // `~` is this user's home: the build runs where it installs.
+        const home = b.graph.environ_map.get("HOME") orelse {
+            step.dependOn(&b.addFail("app-install needs HOME to place the bundle").step);
+            return;
+        };
+        const dir = if (std.mem.startsWith(u8, directory, "~")) b.fmt("{s}{s}", .{ home, directory[1..] }) else directory;
+        // Zig's install steps write only under the prefix, so this one copies.
+        // $1 the directory, $2 the bundle's name, $3 the built bundle.
+        const script = "mkdir -p \"$1\" && rm -rf \"$1/$2\" && cp -R \"$3\" \"$1/$2\" && echo \"installed $1/$2\"";
+        const copy = b.addSystemCommand(&.{ "/bin/sh", "-c", script, "sh", dir, b.fmt("{s}.app", .{name}) });
+        copy.addDirectoryArg(bundle);
+        // Copy every time, so a bundle removed by hand comes back.
+        copy.has_side_effects = true;
+        step.dependOn(&copy.step);
     }
 
     /// Declares the front ends: the CLI (`cli`, `run`), the web console
-    /// (`web`, `serve`), the native app (`app`, with `-Dapp`), and their test
+    /// (`web`, `serve`), the native app (`app`, `app-install`, with `-Dapp`), their packages
+    /// (`package`), and their test
     /// binaries on `tests_step`. Called only when zigbase is the root package,
     /// so a project taking it for the library never needs `cli/`, `web/`,
     /// `app/` or ziggui (ZIGSTYLE B.4.e).
@@ -255,9 +312,19 @@ const Config = struct {
         gui_tests_module.addImport("ziggui", ziggui_dep.module("ziggui"));
         addTestRun(b, tests_step, test_filters, gui_tests_module);
 
-        if (b.option(bool, "app", "Build the native app (fetches and builds SDL3)") orelse false) {
-            try self.addApp(b, config_module, module, lib, ziggui_dep);
-        }
+        const app = if (b.option(bool, "app", "Build the native app (fetches and builds SDL3)") orelse false)
+            try self.addApp(b, config_module, module, lib, ziggui_dep)
+        else
+            null;
+
+        // ---------------------------------------------------------------------
+        // Packages
+
+        // `zig build package`: for a Linux target a .deb and an .rpm of the
+        // CLI, the web console and, with -Dapp, the app; for macOS (with
+        // -Dapp) a .dmg of the app; into zig-out/package. What they say of
+        // themselves is package.zon's.
+        _ = zigbuildx.Package.add(b, .{ .programs = &.{ cli, web }, .app = app });
     }
 };
 
@@ -267,7 +334,7 @@ const Config = struct {
 /// Serves as the entry point the Zig build runner invokes to wire up every
 /// build step consumers rely on — `lib`, `test`, `docs`, `docs-serve`, and,
 /// when zigbase is the root package, `cli`, `run`, `web`, `serve` and with
-/// `-Dapp` `app` — plus the standard target, optimize, and
+/// `-Dapp` `app` and `app-install` — plus the standard target, optimize, and
 /// test-filter options, and `-Dmacos-min`. On macOS it adds the resolved SDK
 /// framework path so linking succeeds. Called once per build invocation.
 ///
@@ -283,6 +350,8 @@ pub fn build(b: *std.Build) !void {
         .name = @tagName(zon.name),
         .cli_name = cli_name,
         .web_name = @tagName(zon.name) ++ "-web",
+        // Read only for the root, whose front ends use it.
+        .package_info = if (b.isRoot()) zigbuildx.Package.readInfo(b) orelse .{} else .{},
         // `-Dtarget`, plus `-Dmacos-min`: the floor the binaries and the app's Info.plist state.
         .target = try zigbuildx.Xcode.standardTargetOptions(b, macos_min),
         .optimize = b.standardOptimizeOption(.{}),
@@ -294,8 +363,9 @@ pub fn build(b: *std.Build) !void {
 
     // Build options
     const options = b.addOptions();
-    // The GUI's name: the bundle, the window title and the desktop entry read it.
-    options.addOption([:0]const u8, "app_name", app_name);
+    // The GUI's name, package.zon's `product_name`: the window title reads it,
+    // as the bundle and the desktop entry do.
+    options.addOption([:0]const u8, "app_name", b.allocator.dupeSentinel(u8, cfg.package_info.product_name, 0) catch @panic("OOM"));
 
     // Each test binary runs only the tests whose names contain this text.
     const test_filter = b.option([]const u8, "test-filter", "Run unit tests that match filter");

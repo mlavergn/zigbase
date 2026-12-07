@@ -1,11 +1,23 @@
 # Zig Base Template
 
-A starting point for a Zig module — **not a project in its own right.** Clone it,
-rename it, replace the placeholder code.
+A starting point for a Zig project — **not a project in its own right.** Clone
+it, rename it, and replace the placeholder code; the shape stays.
 
-You get a library plus three ways to exercise it, so a fresh clone builds, tests,
-runs, and serves before you have written anything. The placeholder feature is a
-greeting.
+A fresh clone already builds, tests, runs, serves, packages and installs before
+you have written anything. Every part is a placeholder around one feature, a
+greeting, so you can see the whole path from library to user before swapping in
+your own.
+
+## What you get
+
+- **A library** (`src/`): the module other projects depend on. Only this ships
+  to consumers.
+- **A CLI** (`zbase`): a command that calls the library.
+- **A web console**: a one-page site served locally that calls the library.
+- **A native app** (`ZigBase`): one window drawn with ziggui, built as a macOS
+  `.app`, a Linux executable with a desktop entry, or a Windows program.
+- **Tests** for each of them, **API docs** generated from the source, and
+  **packages**: a `.dmg` on macOS, `.deb` and `.rpm` on Linux.
 
 ## Layout
 
@@ -16,45 +28,60 @@ web/   a web console   server.zig  HTTP loop, listen port, browser launch
 app/   a native app    window.zig  the window's view tree (ziggui)
 ```
 
-Every directory has a `module.zig` barrel — import through it, never a sibling
-file. `cli/`, `web/` and `app/` each have a `main.zig` entry point; `src/root.zig`
-exists only so `zig build docs` has an autodoc root.
+`build.zig.zon` names and versions the project; `package.zon` says what it is as
+a product (the app's name and identifier, the package's summary and license).
+
+## Requirements
+
+- Zig 0.17.1.
+- macOS 26.0 or later on Apple silicon, with Xcode's SDK; or Linux; or Windows.
+- The sibling checkouts `../ziggui` (the app's UI toolkit), which the first
+  build clones if missing, and `../styleguide` (the format and lint rules).
+  `make format`, `make lint` and `make validate` need it.
+
+There are no third-party dependencies. The app's SDL3 comes through ziggui and is
+fetched only when the app is built.
 
 ## Use it
 
 ```sh
-make              # build, format, test
+make              # build, format, test, then this platform's app
 make validate     # the pre-commit gate: clean, format, lint, build, test
-make run          # the CLI (zbase); `make run ARGS="Zig"` to greet something else
+make run          # the CLI; `make run ARGS="Zig"` to greet something else
 make demo         # the web console on a random port, opens a browser
-make install      # the release CLI into ~/.local/bin/zbase
-make app          # the native app (ZigBase.app on macOS), built and opened
-make install-app  # the app into ~/Applications (Linux: ~/.local/bin + desktop entry)
+make docs         # the API docs, served locally, opens a browser
+make app          # the native app, built and opened
+make install      # the CLI into ~/.local/bin
+make app-install  # the app into ~/Applications (Linux: ~/.local/bin + desktop entry)
 ```
 
-`make help` lists the build steps; the Makefile has the rest.
+### Platforms and packages
 
-## Making it yours
+```sh
+make macos        # the app bundle, zig-out/ZigBase.app (on a Mac)
+make linux        # the Linux app, x86_64 and ARM64, under zig-out/<cpu>-linux-gnu
+make linux-deb    # .deb and .rpm packages of the CLI, web console and app
+make windows      # the Windows app, x86_64 and ARM64, under zig-out/<cpu>-windows
+```
 
-1. Set `.name`, `.description`, and `.version` in `build.zig.zon`.
-2. Give it a fresh `.fingerprint` — it is derived from the package name, so a
-   clone that keeps the old one will not build. Delete the line and let
-   `zig build` tell you the value to use.
-3. Replace `src/base.zig` with the real feature, and point `cli/client.zig`,
-   `web/server.zig` and `app/window.zig` at it. Update the `module.zig` barrels as
-   you go.
-4. Rename the `.<project>_<module>` log scopes.
-5. Rename the executables: `cli_name`, `app_name` and `app_identifier` in
-   `build.zig`. The CLI and app names must differ by
-   more than case. No GUI? Delete `app/`, the GUI section of `Config.addFrontEnds`
-   and its helper (`Config.addApp`) in `build.zig`,
-   the `ziggui` dependency, and the `app` Makefile targets.
+Linux and Windows cross-build from any host; `LINUX_ARCHS=aarch64` or
+`WINDOWS_ARCHS=x86_64` builds one CPU. Packages are unsigned, and the Linux ones
+need glibc 2.30 or later. `make help` lists everything else.
 
-## Conventions
+## Starting a project from it
 
-Requires Zig 0.17.1 and, on macOS, 26.0 or later. No third-party dependencies;
-first-party ones (zigbuildx, and ziggui for `app/`) are fine. ziggui is a sibling
-checkout (`../ziggui`) that zigbuildx resolves: `Deps.cloneMissing` clones it on
-the first build when missing, and `-Ddist` stages it by hash so a distribution
-build reads nothing outside the project. SDL3 arrives through
-ziggui, and only for `-Dapp` builds.
+1. Set `.name`, `.description` and `.version` in `build.zig.zon`, and delete
+   `.fingerprint` — `zig build` then tells you the new value to use.
+2. Fill in `package.zon`: the package name, the app's name and bundle
+   identifier, its entry in `products`, and the summary, maintainer, license
+   and homepage.
+3. Rename the CLI (`cli_name` in `build.zig`). It must differ from the app's
+   names by more than letter case.
+4. Replace `src/base.zig` with the real feature and point the CLI, web console
+   and app at it.
+5. No native app? Remove `app/` and the app's build and Makefile pieces —
+   CLAUDE.md lists them.
+
+## License
+
+MIT — see `LICENSE`.

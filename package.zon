@@ -1,0 +1,23 @@
+// What zigbase is as a product and as a package; a clone replaces every value.
+// build.zig names the native app from product_name and
+// product_bundle_identifier (Xcode's PRODUCT_NAME and
+// PRODUCT_BUNDLE_IDENTIFIER): the macOS bundle and its Info.plist, the window
+// title, the Linux desktop entry's Name; the Linux files take .name.
+// `zig build package` (zigbuildx's Package) makes the .deb and .rpm from it
+// all, the version being build.zig.zon's. The glibc floor is the Makefile's
+// LINUX_GLIBC, which `make linux-deb` links against; change both together.
+.{
+    .name = "zigbase",
+    .summary = "Zig Base Template",
+    .description = "The template Zig projects start from: a library, a CLI, a web console and a native app.",
+    .maintainer = "Example <dev@example.com>",
+    .license = "MIT",
+    .homepage = "https://github.com/mlavergn/zigbase",
+    .product_name = "ZigBase",
+    .product_bundle_identifier = "com.example.zigbase",
+    // What installs where for one user (zigbuildx's Install): the app is an
+    // .application, which `make app-install` puts in ~/Applications on macOS.
+    .products = .{.{ .name = "ZigBase", .type = .application }},
+    .deb_depends = .{"libc6 (>= 2.30)"},
+    .rpm_requires = .{"glibc >= 2.30"},
+}
