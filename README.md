@@ -80,7 +80,7 @@ need glibc 2.30 or later. `make help` lists everything else.
 4. Replace `src/base.zig` with the real feature and point the CLI, web console
    and app at it.
 5. No native app? Remove `app/` and the app's build and Makefile pieces —
-   CLAUDE.md lists them.
+   AGENT.md lists them.
 
 ## License
 
