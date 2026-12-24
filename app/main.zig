@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
     var window = try gui.Window.init(init.gpa);
     defer window.deinit();
 
-    try ziggui.App.shared().run(init.gpa, gui.Window, &window, .{
+    try ziggui.App.shared().run(init.gpa, init.io, gui.Window, &window, .{
         .title = config.app_name,
         .width = 480,
         .height = 320,
