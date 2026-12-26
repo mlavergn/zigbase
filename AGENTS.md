@@ -25,8 +25,9 @@ a clone that grows them.
   will not root at `module.zig`) — keep it in step with the barrel.
 - `cli/`, `web/`, `app/` are the front ends: each a `main.zig` entry point, a
   `module.zig` barrel, and one file of behavior (`client.zig`, `server.zig`,
-  `window.zig`). They import the library as `zigbase` and the shared `config`
-  options module (`config.app_name`, the window title).
+  `window.zig`). They import their own barrel as `mod`, never named for its role
+  (ZIGSTYLE B.4.b), the library as `zigbase`, and the shared `config` options
+  module (`config.app_name`, the window title).
 
 ### build.zig
 

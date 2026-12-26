@@ -1,6 +1,6 @@
 const std = @import("std");
 const log = std.log.scoped(.zigbase_app_main);
-const gui = @import("module.zig");
+const mod = @import("module.zig");
 const config = @import("config");
 const ziggui = @import("ziggui");
 const builtin = @import("builtin");
@@ -13,7 +13,7 @@ pub const std_options: std.Options = .{
 /// Entry point for the zigbase native app.
 ///
 /// Keeps the executable thin: everything the window shows lives in
-/// `gui.Window` so it stays reachable from the unit test suite. This is the
+/// `mod.Window` so it stays reachable from the unit test suite. This is the
 /// only file that touches SDL (`ziggui.App`).
 ///
 /// - `init`: process capabilities supplied by the runtime (allocator, IO, args).
@@ -22,12 +22,12 @@ pub const std_options: std.Options = .{
 pub fn main(init: std.process.Init) !void {
     log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
 
-    var window = try gui.Window.init(init.gpa);
+    var window = try mod.Window.init(init.gpa);
     defer window.deinit();
 
-    try ziggui.App.shared().run(init.gpa, init.io, gui.Window, &window, .{
+    try ziggui.App.shared().run(init.gpa, init.io, mod.Window, &window, .{
         .title = config.app_name,
         .width = 480,
         .height = 320,
-    }, gui.Window.body, null);
+    }, mod.Window.body, null);
 }
