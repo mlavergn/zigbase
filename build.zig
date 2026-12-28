@@ -98,7 +98,7 @@ const Config = struct {
 
     /// Declares the native app and its `app` and `app-install` steps: the
     /// executable, over ziggui's app barrel (`linkApp`, which links SDL3),
-    /// installed by the default install step. On macOS it is a `ZigBase.app` bundle at the top of the prefix
+    /// installed by the default install step. On macOS it is a `Zig Base.app` bundle at the top of the prefix
     /// (`Info.plist` from build.zig.zon and package.zon) whose executable
     /// carries the linker's ad-hoc signature; on Linux `bin/zigbase` with a
     /// desktop entry under `share/`. Its names are package.zon's.
@@ -152,7 +152,7 @@ const Config = struct {
         exe.root_module.linkLibrary(lib);
 
         // A macOS `.app`, or on Linux `bin/zigbase` with its desktop entry
-        // (`Name=ZigBase`): the Linux files take the package name.
+        // (`Name=Zig Base`): the Linux files take the package name.
         const bundle: zigbuildx.AppBundle = .{
             .name = info.product_name,
             .identifier = info.product_bundle_identifier,

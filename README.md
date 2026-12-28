@@ -58,7 +58,7 @@ make app-install  # the app into ~/Applications (Linux: ~/.local/bin + desktop e
 ### Platforms and packages
 
 ```sh
-make macos        # the app bundle, zig-out/ZigBase.app (on a Mac)
+make macos        # the app bundle, zig-out/Zig Base.app (on a Mac)
 make linux        # the Linux app, x86_64 and ARM64, under zig-out/<cpu>-linux-gnu
 make linux-deb    # .deb and .rpm packages of the CLI, web console and app
 make windows      # the Windows app, x86_64 and ARM64, under zig-out/<cpu>-windows

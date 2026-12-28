@@ -57,7 +57,7 @@ a clone that grows them.
   default install) and `addAppInstall`.
 - `App.addInstall` writes the bundle's `Info.plist` and the Linux desktop entry;
   don't hand-write either. On macOS the bundle sits at the top of the prefix
-  (`zig-out/ZigBase.app`); on Linux `bin/zigbase` plus
+  (`zig-out/Zig Base.app`); on Linux `bin/zigbase` plus
   `share/applications/zigbase.desktop`. zigbuildx (≥ 7.6) gives every bundle a
   `CFBundleDocumentTypes` entry (any file or folder, Viewer, `Alternate` rank) so
   macOS does not hold a launch's open-document event; it cannot be turned off.
@@ -143,7 +143,7 @@ from `../styleguide/Makefile.in`. `make help` and the Makefile cover the rest.
 - `zig build test -Dtest-filter=<text>` runs only the tests whose names contain
   `<text>`, in each binary.
 - `make app` is `zig build app -Dapp --release=fast`, then opens
-  `zig-out/ZigBase.app` (Linux: runs `zig-out/bin/zigbase`). The first `-Dapp`
+  `zig-out/Zig Base.app` (Linux: runs `zig-out/bin/zigbase`). The first `-Dapp`
   build fetches and compiles SDL3.
 - `make install` stays CLI-only (`~/.local/bin/zbase`); `make app-install`
   installs the app (see *The native app*).

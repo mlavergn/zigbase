@@ -13,11 +13,11 @@
     .maintainer = "Example <dev@example.com>",
     .license = "MIT",
     .homepage = "https://github.com/mlavergn/zigbase",
-    .product_name = "ZigBase",
+    .product_name = "Zig Base",
     .product_bundle_identifier = "com.example.zigbase",
     // What installs where for one user (zigbuildx's Install): the app is an
     // .application, which `make app-install` puts in ~/Applications on macOS.
-    .products = .{.{ .name = "ZigBase", .type = .application }},
+    .products = .{.{ .name = "Zig Base", .type = .application }},
     .deb_depends = .{"libc6 (>= 2.30)"},
     .rpm_requires = .{"glibc >= 2.30"},
 }
