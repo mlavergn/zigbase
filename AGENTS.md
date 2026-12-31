@@ -5,7 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 `zigbase` is the template other Zig projects are cloned from: a library module, a
-CLI that exercises it, a one-page web console, and a native app (`app/`, ziggui).
+CLI that exercises it, a one-page web console, a native app (`app/`, ziggui), and
+the same app for Apple TV, iPhone and Apple Watch (`tv/`, `phone/`, `watch/`).
 README.md is the overview; this file is how it is built. It is not a product —
 nothing here should grow a feature that a clone would have to delete. Every body
 is a placeholder around "Hello World"; a clone replaces them and keeps the shape.
@@ -23,9 +24,9 @@ a clone that grows them.
 - `src/` is the library: `module.zig` (the barrel), `base.zig` (the feature).
   `src/root.zig` exists solely so `zig build docs` has an autodoc root (autodoc
   will not root at `module.zig`) — keep it in step with the barrel.
-- `cli/`, `web/`, `app/` are the front ends: each a `main.zig` entry point, a
-  `module.zig` barrel, and one file of behavior (`client.zig`, `server.zig`,
-  `window.zig`). They import their own barrel as `mod`, never named for its role
+- `cli/`, `web/`, `app/`, `tv/`, `phone/`, `watch/` are the front ends: each a
+  `main.zig` entry point, a `module.zig` barrel, and one file of behavior
+  (`client.zig`, `server.zig`, `window.zig`). They import their own barrel as `mod`, never named for its role
   (ZIGSTYLE B.4.b), the library as `zigbase`, and the shared `config` options
   module (`config.app_name`, the window title).
 
@@ -33,18 +34,19 @@ a clone that grows them.
 
 - Behavior lives on `Config` (ZIGSTYLE C.1.a): the free `build` function Zig
   requires fills one `Config` and calls its methods — `checkMacosFloor`,
-  `addTestModule`, `addTestRun`, `addFrontEnds`, `addApp`, `addAppInstall`. New
-  build helpers go there too; front-end steps go in `addFrontEnds`, never in
-  `build` directly.
+  `addTestModule`, `addTestRun`, `addFrontEnds`, `addApp`, `addAppInstall`,
+  `addDeviceApp`, `addWatchBundle`. New build helpers go there too; front-end
+  steps go in `addFrontEnds`, never in `build` directly.
 - `build` always declares the library (`lib`), its tests and the docs (`docs`,
   `docs-serve`, zigbuildx's `Docs`). Only when zigbase is the root package
   (`b.isRoot()`, ZIGSTYLE B.4.e) does it clone missing siblings
   (`Deps.cloneMissing`), read `package.zon`, and call `addFrontEnds`, which
-  declares `cli`/`run`, `web`/`serve`, the app's test module, `package`, and,
-  with `-Dapp`, `addApp`. A project taking zigbase for its library never sees
-  `cli/`, `web/`, `app/` or ziggui.
-- `make test` runs four separate test binaries: `src/`, `cli/`, `web/`, and
-  `app/module.zig` over ziggui's core barrel (no SDL). Every module shares one
+  declares `cli`/`run`, `web`/`serve`, the app's test module, the device apps
+  (`addDeviceApp`), `package`, and, with `-Dapp`, `addApp`. A project taking
+  zigbase for its library never sees a front end or ziggui.
+- `make test` runs seven separate test binaries: `src/`, `cli/`, `web/`, and
+  `app/`, `tv/`, `phone/` and `watch/`'s `module.zig` over ziggui's core barrel
+  (no SDL). Every module shares one
   `config` module (`options.createModule()`), since a file may belong to only one
   module.
 
@@ -71,6 +73,31 @@ a clone that grows them.
   product's Linux directory.
 - Zig's linker ad-hoc signs the arm64 executable, which is enough for the bundle
   to run locally.
+
+### The device apps
+
+- `tv/`, `phone/` and `watch/` are `app/` again, one screen each, declared by
+  `Config.addDeviceApp`: `zig build <name> -Dtarget=aarch64-<tvos|ios|watchos>.26.0-simulator`
+  puts `Zig Base.app` in `zig-out/<cpu>-<os>[-simulator]`, and `<name>-run`
+  (`make tv`, `make phone`, `make watch`) opens it in the Simulator. The target
+  picks the platform, so there is no `-D` flag: a step fails for another OS's
+  target. The target must state a minimum OS. Stock Zig 0.17.1 builds all three
+  (`Xcode.configure` hands it the SDK's libc).
+- `tv/` and `phone/` run ziggui's SDL runtime. UIKit owns the main thread, so
+  `main` goes through `ziggui.App.runMain`. zigbuildx's `Ipa` makes the bundle.
+- `watch/` has no SDL and no GPU (neither exists on watchOS): ziggui rasterizes
+  in software and one SwiftUI view, ziggui's, shows it. So its Zig is a static
+  library exporting `main`, `ziggui_build.linkWatchApp` links it with `swiftc`,
+  and it calls `ziggui.WatchApp.run`. `addWatchBundle` writes the bundle and its
+  `Info.plist`. zigbuildx (≥ 9.0) can do that too (`IpaOptions.linked`), for the
+  watchOS Simulator only, not a device.
+- They share `product_name` and `product_bundle_identifier` with the Mac app.
+  Bundles carry only the linker's ad-hoc signature: enough for the Simulator, not
+  for a device (`Ipa`'s `.signing`; `../zigiptv`'s `addTvos` is the reference).
+- `simctl` runs from zigbuildx's `Simulator.addRun`, never the Makefile (see
+  *Hard constraints*). It takes the platform's booted device, else boots one, and
+  opens Device Hub (Xcode 27, which has no `Simulator.app`) or Simulator to show
+  it; the app is not launched when neither opens.
 
 ### Names: build.zig.zon and package.zon
 
@@ -112,23 +139,27 @@ can pick the wrong pattern rule.
   require it).
 - **Never add a third-party dependency.** Local (first-party) dependencies are
   fine. `.dependencies` holds:
-  - `zigbuildx` (`Deps`, `Xcode`, `App`, `Package`, `Install`, `Docs`):
-    build-only, imported by `build.zig` and never by the module, pinned by
-    `.url` + `.hash` (`zig fetch --save=zigbuildx "git+…?ref=vX.Y.Z"`), never
-    `.path`.
+  - `zigbuildx` (`Deps`, `Xcode`, `App`, `Package`, `Install`, `Ipa`,
+    `Simulator`, `Docs`): build-only, imported by `build.zig` and never by the
+    module, pinned by `.url` + `.hash`
+    (`zig fetch --save=zigbuildx "git+…?ref=vX.Y.Z"`), never `.path`.
   - `ziggui`: a sibling `.path` (`../ziggui`) with `.clone` and `.lazy = true`,
-    which `Deps.cloneMissing` clones when missing. It is wired only in
-    `addFrontEnds`, and only `app/` imports it. Never pass `--fork` for it: a fork
-    replaces only `.url` + `.hash` dependencies and fails on a `.path`.
+    which `Deps.cloneMissing` clones when missing, with ziggui's own siblings
+    (`../zigtask`, `../zigrx`, `../zigtty`, `../zigmarkgfm`). It also fetches and
+    fast-forwards each one that has no work of its own whenever `build` runs; when
+    one moves, that build stops and asks to be re-run. ziggui is wired only in
+    `addFrontEnds`, and only `app/`, `tv/`, `phone/` and `watch/` import it.
+    Never pass `--fork` for it: a fork replaces only `.url` + `.hash`
+    dependencies and fails on a `.path`.
   - SDL3 is ziggui's own third-party dependency, the one exception. It is lazy
-    and fetched only through `linkApp`, under `-Dapp`, so a plain `zig build` or
-    `test` never fetches it.
+    and fetched only through `linkApp`, under `-Dapp` or for a
+    tvOS or iOS target, so a plain `zig build` or `test` never fetches it.
 - **macOS 26.0 is the floor** (`macos_min` in `build.zig`, a full semver:
   `26.0.0`). `zigbuildx.Xcode.standardTargetOptions` stamps it on every
   artifact; `-Dmacos-min` may raise it, and `checkMacosFloor` fails configure for
   any macOS target below it, including a versioned `-Dtarget`.
-- `.paths = .{ "src" }` — only `src/` ships to consumers. Nothing in `cli/`,
-  `web/` or `app/` may be part of the library's public surface.
+- `.paths = .{ "src" }` — only `src/` ships to consumers. Nothing in a
+  front end may be part of the library's public surface.
 - Building on macOS resolves the Xcode SDK and hardcodes `.cpu_arch = .aarch64`;
   it fails with `error.FailedToResolveSDK` without an SDK. Apple Silicon only.
 - **Never call `codesign` (or other Xcode command-line tools) from the Makefile**
@@ -138,7 +169,7 @@ can pick the wrong pattern rule.
 
 `make validate` (`clean format lint build test`) is the pre-commit gate — run it
 before declaring work done. `make format`, `make lint`, and `make validate` come
-from `../styleguide/Makefile.in`. `make help` and the Makefile cover the rest.
+from `../styleguide/Makefile.in`. The Makefile covers the rest.
 
 - `zig build test -Dtest-filter=<text>` runs only the tests whose names contain
   `<text>`, in each binary.
@@ -155,10 +186,14 @@ from `../styleguide/Makefile.in`. `make help` and the Makefile cover the rest.
 ## Gotchas
 
 - `app/main.zig` is compiled only by `-Dapp`, which `make validate` does not run;
-  after touching it or `addApp`/`addAppInstall`, run `zig build -Dapp`.
-- `make lint` fails on any finding: zlintpre's summary is checked, and zlint runs
-  with `-c ../styleguide --deny-warnings`, so warnings are errors. New source
-  roots go in `ZIG_DIRS` in the Makefile.
+  after touching it or `addApp`/`addAppInstall`, run `zig build -Dapp`. Likewise
+  `tv/`, `phone/` and `watch/`'s `main.zig` and `addDeviceApp`: run `make tv`,
+  `make phone` and `make watch`.
+- `make lint` fails on any finding: zlint runs with
+  `-c ../styleguide/zlint.json --deny-warnings`, so warnings are errors. It does
+  not check all of ZIGSTYLE (the `mod` imports of B.4.b, the decl-literal and
+  bare calls of C.1.d, deprecated std calls); read for those. New source roots go
+  in `ZIG_DIRS` in the Makefile.
 - **For stdout/stderr use `std.Io.File.stdout().writerStreaming(io, &buf)`, not
   `.writer(...)`.** `writer()` defaults to *positional* writes, which interleave
   destructively with the streaming writes `std.log` makes to the same terminal.
@@ -168,7 +203,7 @@ from `../styleguide/Makefile.in`. `make help` and the Makefile cover the rest.
 A clone renames the placeholders: `build.zig.zon`'s `.name`, `.description`,
 `.version` and a new `.fingerprint`; `cli_name` in `build.zig` (`zbase`);
 `package.zon`'s `name`, `product_name`, `product_bundle_identifier` and the
-`products` entry (`zigbase`, `ZigBase`, `com.example.zigbase`, `ZigBase`), with
+`products` entry (`zigbase`, `Zig Base`, `com.example.zigbase`, `Zig Base`), with
 its summary, maintainer, license and homepage; and the `.zigbase_<module>` log
 scopes.
 
@@ -176,7 +211,14 @@ A clone with no GUI deletes `app/`, the GUI section of `Config.addFrontEnds` and
 its helpers (`Config.addApp`, `Config.addAppInstall`), the `ziggui` dependency,
 `app` from `ZIG_DIRS`, the app Makefile targets (`app`, `app-install`, `macos`,
 `linux`, `linux-deb`'s `-Dapp`, `windows`), and `product_name`,
-`product_bundle_identifier` and `products` from `package.zon`.
+`product_bundle_identifier` and `products` from `package.zon`. One that keeps a
+device app keeps `ziggui_dep`, the `ziggui` dependency, and `product_name` and
+`product_bundle_identifier`, which the device apps use too.
+
+A clone with no device apps deletes `tv/`, `phone/` and `watch/` (or any one of
+them), their `addDeviceApp` calls (with none left, `DeviceApp`, `addDeviceApp`
+and `addWatchBundle`), and their entries in `ZIG_DIRS`, the
+Makefile targets and `*_TARGET` variables.
 
 ## Style
 

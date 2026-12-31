@@ -1,9 +1,10 @@
 const std = @import("std");
 const log = std.log.scoped(.zigbase_app_main);
 const mod = @import("module.zig");
+
+const builtin = @import("builtin");
 const config = @import("config");
 const ziggui = @import("ziggui");
-const builtin = @import("builtin");
 
 /// Log configuration for the executable.
 pub const std_options: std.Options = .{

@@ -1,6 +1,7 @@
 const std = @import("std");
 const log = std.log.scoped(.zigbase_cli_main);
 const mod = @import("module.zig");
+
 const builtin = @import("builtin");
 
 /// Log configuration for the executable.

@@ -26,9 +26,9 @@ pub const Base = struct {
     ///
     /// - `allocator`: allocator for the strings this produces; must outlive the
     ///   value and every string still held from it.
-    /// - Returns: an initialized `Base`; the error union is reserved for the
-    ///   lifecycle convention and yields no error today.
-    pub fn init(allocator: std.mem.Allocator) !Self {
+    /// - Returns: an initialized `Base`; the error union is the lifecycle
+    ///   convention's, and its empty set says this cannot fail.
+    pub fn init(allocator: std.mem.Allocator) error{}!Self {
         log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
 
         const self = Self{ .allocator = allocator };
@@ -58,8 +58,6 @@ pub const Base = struct {
     /// - Returns: the message, borrowed from `self` and valid until the next
     ///   `getMessage` or `deinit`; propagates allocation failure.
     pub fn getMessage(self: *Self, subject: []const u8) ![]const u8 {
-        log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
-
         const who = if (subject.len == 0) default_subject else subject;
 
         // Built before the old one is released, so a failure here leaves the

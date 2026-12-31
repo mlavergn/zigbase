@@ -2,8 +2,8 @@ const std = @import("std");
 const log = std.log.scoped(.zigbase_build);
 const builtin = @import("builtin");
 
-const zon = @import("build.zig.zon");
 const zigbuildx = @import("zigbuildx");
+const zon = @import("build.zig.zon");
 
 /// The CLI executable's name; a clone renames it. It must differ from the
 /// app's names (package.zon's `name` and `product_name`) by more than case,
@@ -13,6 +13,20 @@ const cli_name = "zbase";
 /// The oldest macOS the builds run on, and the lowest `-Dmacos-min` accepts;
 /// a full semantic version, so `std.SemanticVersion.parse` reads it.
 const macos_min = "26.0.0";
+
+/// One of the device apps `Config.addDeviceApp` declares.
+const DeviceApp = struct {
+    const Self = @This();
+
+    /// The step's name, which is also the app's directory: `tv`.
+    step: []const u8,
+    /// What the app runs on, in words.
+    label: []const u8,
+    /// The OS its targets have.
+    os: std.Target.Os.Tag,
+    /// Raw `Info.plist` lines the platform wants beside `Ipa`'s own.
+    plist_extra: []const u8 = "",
+};
 
 /// The names, paths and options every part of the build graph shares, and
 /// the helpers that declare its pieces from them.
@@ -46,7 +60,9 @@ const Config = struct {
     /// - `self`: the build's configuration.
     /// - Returns: nothing when the floor holds; `error.MacosMinTooLow` otherwise.
     fn checkMacosFloor(self: *const Self) !void {
-        if (self.target.result.os.tag != .macos) return;
+        if (self.target.result.os.tag != .macos) {
+            return;
+        }
         const floor = try std.SemanticVersion.parse(macos_min);
         const min = self.target.result.os.version_range.semver.min;
         if (min.order(floor) == .lt) {
@@ -64,13 +80,7 @@ const Config = struct {
     /// - `module`: the zigbase library module.
     /// - `root`: the barrel, relative to the build root.
     /// - Returns: the module.
-    fn addTestModule(
-        self: *const Self,
-        b: *std.Build,
-        config_module: *std.Build.Module,
-        module: *std.Build.Module,
-        root: []const u8,
-    ) *std.Build.Module {
+    fn addTestModule(self: *const Self, b: *std.Build, config_module: *std.Build.Module, module: *std.Build.Module, root: []const u8) *std.Build.Module {
         const test_module = b.createModule(.{
             .root_source_file = b.path(root),
             .target = self.target,
@@ -98,10 +108,11 @@ const Config = struct {
 
     /// Declares the native app and its `app` and `app-install` steps: the
     /// executable, over ziggui's app barrel (`linkApp`, which links SDL3),
-    /// installed by the default install step. On macOS it is a `Zig Base.app` bundle at the top of the prefix
-    /// (`Info.plist` from build.zig.zon and package.zon) whose executable
-    /// carries the linker's ad-hoc signature; on Linux `bin/zigbase` with a
-    /// desktop entry under `share/`. Its names are package.zon's.
+    /// installed by the default install step. On macOS it is a `Zig Base.app`
+    /// bundle at the top of the prefix (`Info.plist` from build.zig.zon and
+    /// package.zon) whose executable carries the linker's ad-hoc signature; on
+    /// Linux `bin/zigbase` with a desktop entry under `share/`. Its names are
+    /// package.zon's.
     ///
     /// - `self`: the build's configuration.
     /// - `b`: the build graph.
@@ -111,14 +122,7 @@ const Config = struct {
     /// - `ziggui_dep`: the ziggui dependency.
     /// - Returns: the app, for the packages, or null while ziggui is missing or
     ///   package.zon does not name it; propagates macOS SDK resolution failure.
-    fn addApp(
-        self: *const Self,
-        b: *std.Build,
-        config_module: *std.Build.Module,
-        module: *std.Build.Module,
-        lib: *std.Build.Step.Compile,
-        ziggui_dep: *std.Build.Dependency,
-    ) !?zigbuildx.AppBundle {
+    fn addApp(self: *const Self, b: *std.Build, config_module: *std.Build.Module, module: *std.Build.Module, lib: *std.Build.Step.Compile, ziggui_dep: *std.Build.Dependency) !?zigbuildx.AppBundle {
         const app_step = b.step("app", "Build the native app (with -Dapp)");
         const info = self.package_info;
         if (info.product_name.len == 0 or info.product_bundle_identifier.len == 0) {
@@ -204,18 +208,144 @@ const Config = struct {
         // $1 the directory, $2 the bundle's name, $3 the built bundle.
         const script = "mkdir -p \"$1\" && rm -rf \"$1/$2\" && cp -R \"$3\" \"$1/$2\" && echo \"installed $1/$2\"";
         const copy = b.addSystemCommand(&.{ "/bin/sh", "-c", script, "sh", dir, b.fmt("{s}.app", .{name}) });
-        copy.addDirectoryArg(bundle);
+        copy.addDirectoryArg2(bundle, .{});
         // Copy every time, so a bundle removed by hand comes back.
         copy.has_side_effects = true;
         step.dependOn(&copy.step);
     }
 
+    /// Declares one device app over ziggui, `tv/`, `phone/` or `watch/`: its
+    /// headless tests on `tests_step`, its `<step>` step, which builds
+    /// `zig-out/<cpu>-<os>[-simulator]/Zig Base.app` (zigbuildx's `Ipa`, or
+    /// `addWatchBundle`), and `<step>-run`, which launches it in the
+    /// Simulator (`Simulator.addRun`). Both steps fail for a target of another
+    /// OS, or one that states no minimum version; only a tvOS or iOS target
+    /// fetches SDL3. The executable carries the linker's ad-hoc signature,
+    /// which the Simulator takes; a device needs an identity, which a clone
+    /// gives `Ipa`.
+    ///
+    /// - `self`: the build's configuration.
+    /// - `b`: the build graph.
+    /// - `device`: which app.
+    /// - `config_module`: the `config` options module.
+    /// - `module`: the zigbase library module.
+    /// - `lib`: the library, which carries the SDK's frameworks.
+    /// - `ziggui_dep`: the ziggui dependency.
+    /// - `tests_step`: the `test` step.
+    /// - `test_filters`: `-Dtest-filter`, or empty to run every test.
+    /// - Returns: nothing; propagates allocation and SDK resolution failures.
+    fn addDeviceApp(self: *const Self, b: *std.Build, device: DeviceApp, config_module: *std.Build.Module, module: *std.Build.Module, lib: *std.Build.Step.Compile, ziggui_dep: *std.Build.Dependency, tests_step: *std.Build.Step, test_filters: []const []const u8) !void {
+        const tests_module = self.addTestModule(b, config_module, module, b.fmt("{s}/module.zig", .{device.step}));
+        tests_module.addImport("ziggui", ziggui_dep.module("ziggui"));
+        Self.addTestRun(b, tests_step, test_filters, tests_module);
+
+        const step = b.step(device.step, b.fmt("Build the {s} app (with -Dtarget=aarch64-{t}.26.0-simulator)", .{ device.label, device.os }));
+        const run_step = b.step(b.fmt("{s}-run", .{device.step}), b.fmt("Run the {s} app in the Simulator", .{device.label}));
+        const info = self.package_info;
+        const problem: ?[]const u8 = if (self.target.result.os.tag != device.os)
+            b.fmt("the {s} app needs a {t} target: -Dtarget=aarch64-{t}.26.0-simulator, or make {s}", .{ device.label, device.os, device.os, device.step })
+        else if (info.product_name.len == 0 or info.product_bundle_identifier.len == 0)
+            "package.zon must set product_name and product_bundle_identifier, which name the app"
+        else if (try zigbuildx.App.osVersionMin(b.allocator, self.target.query) == null)
+            b.fmt("the {s} app's target states no minimum version: -Dtarget=aarch64-{t}.26.0-simulator, or make {s}", .{ device.label, device.os, device.step })
+        else
+            null;
+        if (problem) |message| {
+            const failed = b.addFail(message);
+            step.dependOn(&failed.step);
+            run_step.dependOn(&failed.step);
+            return;
+        }
+        const ziggui_build = zigbuildx.Deps.lazyImport(b, @import("build.zig"), "ziggui") orelse return;
+        const xcode = try zigbuildx.Xcode.initFor(b, self.target);
+        const root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("{s}/main.zig", .{device.step})),
+            .target = self.target,
+            .optimize = self.optimize,
+            .link_libc = true,
+        });
+        root_module.addImport("config", config_module);
+        root_module.addImport(self.name, module);
+
+        const app = if (device.os == .watchos) watch: {
+            // Only `swiftc` links SwiftUI, so the app's Zig is a library.
+            const library = b.addLibrary(.{ .name = b.fmt("{s}-watch", .{self.name}), .root_module = root_module, .linkage = .static });
+            try xcode.configure(library);
+            root_module.addImport("ziggui", ziggui_dep.module("ziggui"));
+            break :watch try self.addWatchBundle(b, ziggui_build.linkWatchApp(ziggui_dep, .{ .name = info.product_name, .library = library }));
+        } else uikit: {
+            const exe = b.addExecutable(.{ .name = info.product_name, .root_module = root_module });
+            try xcode.configure(exe);
+            root_module.addImport("ziggui", ziggui_build.linkApp(ziggui_dep, .{
+                .target = self.target,
+                .optimize = self.optimize,
+                .macos_sdk = if (xcode.loaded) xcode.sdk else null,
+            }));
+            root_module.linkLibrary(lib);
+            break :uikit zigbuildx.Ipa.add(b, .{
+                .name = info.product_name,
+                .identifier = info.product_bundle_identifier,
+                .version = zon.version,
+                .exe = exe,
+                .plist_extra = device.plist_extra,
+            }).app;
+        };
+        const suffix = if (self.target.result.abi == .simulator) "-simulator" else "";
+        const folder = b.fmt("{t}-{t}{s}/{s}.app", .{ self.target.result.cpu.arch, device.os, suffix, info.product_name });
+        step.dependOn(&b.addInstallDirectory(.{ .source_dir = app, .install_dir = .prefix, .install_subdir = folder }).step);
+        run_step.dependOn(zigbuildx.Simulator.addRun(b, .{ .app = app, .identifier = info.product_bundle_identifier, .target = self.target }));
+    }
+
+    /// Lays out the watch app's bundle, which zigbuildx's `Ipa` does only for
+    /// the watchOS Simulator, not a device: the executable and an `Info.plist`
+    /// saying it is an app of the watch's own, with no iPhone app beside it.
+    ///
+    /// - `self`: the build's configuration.
+    /// - `b`: the build graph.
+    /// - `exe`: the executable (`linkWatchApp`).
+    /// - Returns: the `.app`; propagates allocation failure.
+    fn addWatchBundle(self: *const Self, b: *std.Build, exe: std.Build.LazyPath) !std.Build.LazyPath {
+        const info = self.package_info;
+        const plist_name = try zigbuildx.App.xmlEscaped(b.allocator, info.product_name);
+        const plist_identifier = try zigbuildx.App.xmlEscaped(b.allocator, info.product_bundle_identifier);
+        const min = self.target.result.os.version_range.semver.min;
+        const platform = if (self.target.result.abi == .simulator) "WatchSimulator" else "WatchOS";
+        const plist = b.fmt(
+            \\<?xml version="1.0" encoding="UTF-8"?>
+            \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            \\<plist version="1.0">
+            \\<dict>
+            \\    <key>CFBundleDevelopmentRegion</key><string>en</string>
+            \\    <key>CFBundleDisplayName</key><string>{s}</string>
+            \\    <key>CFBundleExecutable</key><string>{s}</string>
+            \\    <key>CFBundleIdentifier</key><string>{s}</string>
+            \\    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            \\    <key>CFBundleName</key><string>{s}</string>
+            \\    <key>CFBundlePackageType</key><string>APPL</string>
+            \\    <key>CFBundleShortVersionString</key><string>{s}</string>
+            \\    <key>CFBundleSupportedPlatforms</key><array><string>{s}</string></array>
+            \\    <key>CFBundleVersion</key><string>{s}</string>
+            \\    <key>MinimumOSVersion</key><string>{d}.{d}</string>
+            \\    <key>UIDeviceFamily</key><array><integer>4</integer></array>
+            \\    <key>WKApplication</key><true/>
+            \\    <key>WKWatchOnly</key><true/>
+            \\</dict>
+            \\</plist>
+            \\
+        , .{ plist_name, plist_name, plist_identifier, plist_name, zon.version, platform, zon.version, min.major, min.minor });
+        const files = b.addWriteFiles();
+        const name = b.fmt("{s}.app", .{info.product_name});
+        _ = files.addCopyFile(exe, b.fmt("{s}/{s}", .{ name, info.product_name }));
+        _ = files.add(b.fmt("{s}/Info.plist", .{name}), plist);
+        return files.getDirectory().path(b, name);
+    }
+
     /// Declares the front ends: the CLI (`cli`, `run`), the web console
-    /// (`web`, `serve`), the native app (`app`, `app-install`, with `-Dapp`), their packages
-    /// (`package`), and their test
-    /// binaries on `tests_step`. Called only when zigbase is the root package,
-    /// so a project taking it for the library never needs `cli/`, `web/`,
-    /// `app/` or ziggui (ZIGSTYLE B.4.e).
+    /// (`web`, `serve`), the native app (`app`, `app-install`, with `-Dapp`),
+    /// the device apps (`tv`, `phone`, `watch`, each with a `-run`), their
+    /// packages (`package`), and their test binaries on `tests_step`. Called
+    /// only when zigbase is the root package, so a project taking it for the
+    /// library never needs a front end or ziggui (ZIGSTYLE B.4.e).
     ///
     /// - `self`: the build's configuration.
     /// - `b`: the build graph.
@@ -224,17 +354,9 @@ const Config = struct {
     /// - `lib`: the static library.
     /// - `tests_step`: the `test` step.
     /// - `test_filters`: `-Dtest-filter`, or empty to run every test.
-    /// - Returns: nothing; propagates `error.LazyDependencyNeeded` and macOS SDK
-    ///   resolution failure.
-    fn addFrontEnds(
-        self: *const Self,
-        b: *std.Build,
-        config_module: *std.Build.Module,
-        module: *std.Build.Module,
-        lib: *std.Build.Step.Compile,
-        tests_step: *std.Build.Step,
-        test_filters: []const []const u8,
-    ) !void {
+    /// - Returns: nothing; propagates `error.LazyDependencyNeeded`, and
+    ///   allocation and SDK resolution failures.
+    fn addFrontEnds(self: *const Self, b: *std.Build, config_module: *std.Build.Module, module: *std.Build.Module, lib: *std.Build.Step.Compile, tests_step: *std.Build.Step, test_filters: []const []const u8) !void {
         // ---------------------------------------------------------------------
         // CLI
 
@@ -265,7 +387,7 @@ const Config = struct {
         const run_step = b.step("run", "Run the CLI app");
         run_step.dependOn(&cli_run.step);
 
-        addTestRun(b, tests_step, test_filters, self.addTestModule(b, config_module, module, "cli/module.zig"));
+        Self.addTestRun(b, tests_step, test_filters, self.addTestModule(b, config_module, module, "cli/module.zig"));
 
         // ---------------------------------------------------------------------
         // Web console
@@ -294,7 +416,7 @@ const Config = struct {
         const web_run_step = b.step("serve", "Run the web console");
         web_run_step.dependOn(&web_run.step);
 
-        addTestRun(b, tests_step, test_filters, self.addTestModule(b, config_module, module, "web/module.zig"));
+        Self.addTestRun(b, tests_step, test_filters, self.addTestModule(b, config_module, module, "web/module.zig"));
 
         // ---------------------------------------------------------------------
         // GUI
@@ -310,7 +432,25 @@ const Config = struct {
 
         const gui_tests_module = self.addTestModule(b, config_module, module, "app/module.zig");
         gui_tests_module.addImport("ziggui", ziggui_dep.module("ziggui"));
-        addTestRun(b, tests_step, test_filters, gui_tests_module);
+        Self.addTestRun(b, tests_step, test_filters, gui_tests_module);
+
+        try self.addDeviceApp(b, .{
+            .step = "tv",
+            .label = "Apple TV",
+            .os = .tvos,
+        }, config_module, module, lib, ziggui_dep, tests_step, test_filters);
+        try self.addDeviceApp(b, .{
+            .step = "phone",
+            .label = "iPhone and iPad",
+            .os = .ios,
+            // An iPad app must take every orientation, or say it wants the whole screen.
+            .plist_extra = "    <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>",
+        }, config_module, module, lib, ziggui_dep, tests_step, test_filters);
+        try self.addDeviceApp(b, .{
+            .step = "watch",
+            .label = "Apple Watch",
+            .os = .watchos,
+        }, config_module, module, lib, ziggui_dep, tests_step, test_filters);
 
         const app = if (b.option(bool, "app", "Build the native app (fetches and builds SDL3)") orelse false)
             try self.addApp(b, config_module, module, lib, ziggui_dep)
@@ -329,21 +469,24 @@ const Config = struct {
 };
 
 /// Declares the build graph for the zigbase library, CLI, web console, native
-/// app, tests, and docs.
+/// app, device apps, tests, and docs.
 ///
 /// Serves as the entry point the Zig build runner invokes to wire up every
 /// build step consumers rely on — `lib`, `test`, `docs`, `docs-serve`, and,
-/// when zigbase is the root package, `cli`, `run`, `web`, `serve` and with
-/// `-Dapp` `app` and `app-install` — plus the standard target, optimize, and
-/// test-filter options, and `-Dmacos-min`. On macOS it adds the resolved SDK
+/// when zigbase is the root package, `cli`, `run`, `web`, `serve`, `tv`,
+/// `phone` and `watch` (each with a `-run`), `package`, and with `-Dapp` `app`
+/// and `app-install` — plus the standard target, optimize, and test-filter
+/// options, and `-Dmacos-min`. For an Apple target it adds the resolved SDK
 /// framework path so linking succeeds. Called once per build invocation.
 ///
 /// - `b`: the build graph the steps and options are registered on.
 /// - Returns: nothing on success; propagates errors from option parsing,
-///   the macOS floor check, and macOS SDK resolution.
+///   allocation, the macOS floor check, and Apple SDK resolution.
 pub fn build(b: *std.Build) !void {
     // Pre-flight: ensure any local dependencies are cloned; the root build only.
-    if (b.isRoot()) zigbuildx.Deps.cloneMissing(b, zon);
+    if (b.isRoot()) {
+        zigbuildx.Deps.cloneMissing(b, zon);
+    }
 
     // Build config
     const cfg = Config{
@@ -365,11 +508,11 @@ pub fn build(b: *std.Build) !void {
     const options = b.addOptions();
     // The GUI's name, package.zon's `product_name`: the window title reads it,
     // as the bundle and the desktop entry do.
-    options.addOption([:0]const u8, "app_name", b.allocator.dupeSentinel(u8, cfg.package_info.product_name, 0) catch @panic("OOM"));
+    options.addOption([:0]const u8, "app_name", try b.allocator.dupeSentinel(u8, cfg.package_info.product_name, 0));
 
     // Each test binary runs only the tests whose names contain this text.
     const test_filter = b.option([]const u8, "test-filter", "Run unit tests that match filter");
-    const test_filters: []const []const u8 = if (test_filter) |filter| b.dupeStrings(&.{filter}) else &.{};
+    const test_filters: []const []const u8 = if (test_filter) |filter| b.graph.dupeStrings(&.{filter}) else &.{};
 
     // One module over the options, so every module that imports `config` shares it.
     const config_module = options.createModule();
@@ -390,11 +533,11 @@ pub fn build(b: *std.Build) !void {
     // Over `module` itself, which already imports `config`.
     const lib = b.addLibrary(.{ .name = cfg.name, .root_module = module, .linkage = .static });
 
-    // The macOS SDK, resolved once for both libraries that link its frameworks.
-    var xcode: ?zigbuildx.Xcode = if (builtin.os.tag == .macos) try zigbuildx.Xcode.init(b) else null;
-    if (xcode) |*sdk| {
-        try sdk.resolve();
-        sdk.addFrameworkPath(lib.root_module);
+    // The target's Apple SDK (macOS, or iOS, tvOS or watchOS for a device
+    // app), resolved once for both libraries that link its frameworks.
+    const xcode = try zigbuildx.Xcode.initFor(b, cfg.target);
+    if (xcode.loaded) {
+        xcode.addFrameworkPath(lib.root_module);
     }
 
     const lib_install = b.addInstallArtifact(lib, .{});
@@ -413,11 +556,13 @@ pub fn build(b: *std.Build) !void {
     // -------------------------------------------------------------------------
     // Front ends
 
-    // The CLI, the web console and the GUI. Wired only when zigbase is the
-    // package being built: a project that takes it for the library runs this
-    // `build` too, and must not need `cli/`, `web/`, `app/` or ziggui
+    // The CLI, the web console, the GUI and the device apps. Wired only when
+    // zigbase is the package being built: a project that takes it for the
+    // library runs this `build` too, and must not need a front end or ziggui
     // (ZIGSTYLE B.4.e).
-    if (b.isRoot()) try cfg.addFrontEnds(b, config_module, module, lib, tests_step, test_filters);
+    if (b.isRoot()) {
+        try cfg.addFrontEnds(b, config_module, module, lib, tests_step, test_filters);
+    }
 
     // -------------------------------------------------------------------------
     // Docs
@@ -440,7 +585,9 @@ pub fn build(b: *std.Build) !void {
         .linkage = .static,
     });
 
-    if (xcode) |*sdk| sdk.addFrameworkPath(docs_lib.root_module);
+    if (xcode.loaded) {
+        xcode.addFrameworkPath(docs_lib.root_module);
+    }
 
     const docs = b.addInstallDirectory(.{
         .source_dir = docs_lib.getEmittedDocs(),

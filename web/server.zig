@@ -1,18 +1,24 @@
 const std = @import("std");
 const log = std.log.scoped(.zigbase_server);
-const mod = @import("zigbase");
+const zigbase = @import("zigbase");
+
 const builtin = @import("builtin");
 
-/// A single-threaded HTTP listener that serves the library's greeting.
+/// An HTTP listener that serves the library's greeting.
 ///
-/// One connection is handled at a time and every response closes it. That is
-/// enough for a local demo, and it keeps the loop free of the concurrency a
-/// shared-state server would need.
+/// Each connection is served by its own task, so one that sends nothing (a
+/// browser opens such connections ahead of need) holds up no other, and every
+/// response closes its connection. The tasks share only what `init` built,
+/// which none of them changes, so there is nothing to lock.
 pub const Server = struct {
     const Self = @This();
 
     /// Buffers for one connection's request head and response.
     const connection_buffer_size = 16 * 1024;
+
+    /// How long the listener rests after a failed accept, so that running out
+    /// of file descriptors does not spin it.
+    const accept_retry_ms = 100;
 
     /// Loopback only. A demo server has no business accepting remote traffic,
     /// so this is a compile-time invariant, not something a flag can widen.
@@ -25,14 +31,14 @@ pub const Server = struct {
     /// ephemeral range the OS hands out to outbound connections.
     pub const max_port: u16 = 49151;
 
-    /// Allocator for the greeting and the per-request pages.
+    /// Allocator for the greeting and the per-request pages; thread-safe.
     allocator: std.mem.Allocator,
     /// IO interface for the listening socket and its streams.
     io: std.Io,
     /// The loopback address and port the listener binds.
     address: std.Io.net.IpAddress,
     /// The library value that builds and owns the greeting.
-    base: mod.Base,
+    base: zigbase.Base,
 
     /// The greeting every page shows, borrowed from `base` and valid until
     /// `deinit`. Built once in `init` rather than per request: it never changes.
@@ -41,7 +47,8 @@ pub const Server = struct {
     /// Constructs a listener bound to `port` on the loopback address, holding
     /// the greeting its pages show.
     ///
-    /// - `allocator`: allocator for the greeting and the per-request pages.
+    /// - `allocator`: allocator for the greeting and the per-request pages;
+    ///   thread-safe, since connections are served concurrently.
     /// - `io`: IO interface used for the listening socket and its streams.
     /// - `port`: the port to bind, or null to pick one at random so several
     ///   consoles can run side by side without colliding.
@@ -51,9 +58,14 @@ pub const Server = struct {
         log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
 
         // Parsed before `base` exists, so a bad address has nothing to release.
-        const address = try std.Io.net.IpAddress.parse(host, port orelse randomPort(io));
+        const address = try std.Io.net.IpAddress.parse(host, port orelse Self.randomPort(io));
 
-        var self = Self{ .allocator = allocator, .io = io, .address = address, .base = try mod.Base.init(allocator) };
+        var self = Self{
+            .allocator = allocator,
+            .io = io,
+            .address = address,
+            .base = try zigbase.Base.init(allocator),
+        };
         errdefer self.base.deinit();
         self.message = try self.base.getMessage("");
         return self;
@@ -73,7 +85,8 @@ pub const Server = struct {
     ///
     /// - `self`: the listener supplying the address and allocator.
     /// - `writer`: destination for the startup banner; flushed before serving.
-    /// - Returns: never returns normally; propagates bind failures.
+    /// - Returns: never returns normally; propagates bind failures and
+    ///   cancelation.
     pub fn run(self: *const Self, writer: *std.Io.Writer) !void {
         log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
 
@@ -89,15 +102,22 @@ pub const Server = struct {
         // Only once the socket is bound, so the browser cannot beat us to it.
         self.openInBrowser(url);
 
+        var connections: std.Io.Group = .init;
+        defer connections.cancel(self.io);
+
         while (true) {
             const stream = listener.accept(self.io) catch |err| {
+                if (err == error.Canceled) {
+                    return err;
+                }
                 log.err("accept failed [{t}]", .{err});
+                try self.io.sleep(std.Io.Duration.fromMilliseconds(accept_retry_ms), .awake);
                 continue;
             };
-            defer stream.close(self.io);
 
-            self.serveConnection(stream) catch |err| {
-                log.err("connection failed [{t}]", .{err});
+            connections.concurrent(self.io, Self.runConnection, .{ self, stream }) catch |err| {
+                log.err("connection dropped [{t}]", .{err});
+                stream.close(self.io);
             };
         }
     }
@@ -135,6 +155,18 @@ pub const Server = struct {
         };
     }
 
+    /// Serves one connection and closes it: the body of its task.
+    ///
+    /// - `self`: the listener supplying the IO interface.
+    /// - `stream`: the accepted connection, owned by the task.
+    fn runConnection(self: *const Self, stream: std.Io.net.Stream) void {
+        defer stream.close(self.io);
+
+        self.serveConnection(stream) catch |err| {
+            log.err("connection failed [{t}]", .{err});
+        };
+    }
+
     /// Serves exactly one request on `stream`, then lets the caller close it.
     ///
     /// - `self`: the listener supplying the IO interface.
@@ -164,7 +196,7 @@ pub const Server = struct {
     /// - `request`: the received request.
     /// - Returns: nothing on success; propagates response failures.
     fn handle(self: *const Self, request: *std.http.Server.Request) !void {
-        const path = pathOf(request.head.target);
+        const path = Self.pathOf(request.head.target);
         log.debug("{s} {s}", .{ @tagName(request.head.method), path });
 
         if (!std.mem.eql(u8, path, "/")) {
@@ -198,10 +230,13 @@ pub const Server = struct {
     /// there is nothing on the listener worth keeping it alive for.
     ///
     /// - `self`: the listener supplying the allocator.
-    /// - `message`: the greeting to display.
+    /// - `message`: the greeting to display, as text: its markup is escaped.
     /// - Returns: an HTML document the caller frees with the listener's
     ///   allocator; propagates allocation failure.
     fn renderOwned(self: *const Self, message: []const u8) ![]u8 {
+        const escaped = try self.escapeOwned(message);
+        defer self.allocator.free(escaped);
+
         return self.allocator.print(
             \\<!doctype html>
             \\<html lang="en">
@@ -209,7 +244,31 @@ pub const Server = struct {
             \\<body><h1>{s}</h1></body>
             \\</html>
             \\
-        , .{message});
+        , .{escaped});
+    }
+
+    /// Escapes HTML's special characters, so `text` shows as itself in an
+    /// element or a quoted attribute.
+    ///
+    /// - `self`: the listener supplying the allocator.
+    /// - `text`: the text to escape.
+    /// - Returns: the escaped text, which the caller frees with the listener's
+    ///   allocator; propagates allocation failure.
+    fn escapeOwned(self: *const Self, text: []const u8) ![]u8 {
+        var escaped: std.ArrayList(u8) = .empty;
+        errdefer escaped.deinit(self.allocator);
+
+        for (text) |char| {
+            try escaped.appendSlice(self.allocator, switch (char) {
+                '&' => "&amp;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                '"' => "&quot;",
+                '\'' => "&#39;",
+                else => &.{char},
+            });
+        }
+        return escaped.toOwnedSlice(self.allocator);
     }
 
     /// Picks a port uniformly-ish from the user range.
@@ -258,17 +317,29 @@ test "server renders the greeting into the page" {
     var server = try Server.init(allocator, std.testing.io, 0);
     defer server.deinit();
 
-    const html = try server.renderOwned(mod.test_greeting);
+    const html = try server.renderOwned(zigbase.test_greeting);
     defer allocator.free(html);
 
     try std.testing.expect(std.mem.containsAtLeast(u8, html, 1, "<h1>Hello Zig</h1>"));
+}
+
+test "server escapes markup in the message" {
+    const allocator = std.testing.allocator;
+
+    var server = try Server.init(allocator, std.testing.io, 0);
+    defer server.deinit();
+
+    const html = try server.renderOwned("<b a=\"1\" c='2'>&");
+    defer allocator.free(html);
+
+    try std.testing.expect(std.mem.containsAtLeast(u8, html, 1, "<h1>&lt;b a=&quot;1&quot; c=&#39;2&#39;&gt;&amp;</h1>"));
 }
 
 test "server holds the default greeting" {
     var server = try Server.init(std.testing.allocator, std.testing.io, 0);
     defer server.deinit();
 
-    try std.testing.expectEqualStrings("Hello " ++ mod.Base.default_subject, server.message);
+    try std.testing.expectEqualStrings("Hello " ++ zigbase.Base.default_subject, server.message);
 }
 
 test "server defaults to a port in the user range" {

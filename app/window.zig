@@ -1,6 +1,6 @@
 const std = @import("std");
 const log = std.log.scoped(.zigbase_window);
-const mod = @import("zigbase");
+const zigbase = @import("zigbase");
 const ziggui = @import("ziggui");
 
 /// The one thing the demo GUI does: greet, in a window.
@@ -17,7 +17,7 @@ pub const Window = struct {
     /// Allocator for the greeting; outlives the window.
     allocator: std.mem.Allocator,
     /// The library value that builds and owns the greeting.
-    base: mod.Base,
+    base: zigbase.Base,
 
     /// The greeting, borrowed from `base` and valid until `deinit`.
     message: []const u8 = &.{},
@@ -29,7 +29,7 @@ pub const Window = struct {
     pub fn init(allocator: std.mem.Allocator) !Self {
         log.debug("{s}:{d} :: {s}", .{ @src().file, @src().line, @src().fn_name });
 
-        var self = Self{ .allocator = allocator, .base = try mod.Base.init(allocator) };
+        var self = Self{ .allocator = allocator, .base = try zigbase.Base.init(allocator) };
         errdefer self.base.deinit();
         self.message = try self.base.getMessage("");
         return self;
@@ -55,7 +55,7 @@ pub const Window = struct {
     /// - Returns: the view.
     pub fn body(self: *Self) ziggui.View {
         return ziggui.VStack(.{
-            ziggui.Text(self.message).font(.system(message_size)),
+            ziggui.Text(self.message).font(ziggui.Font.system(message_size)),
         }).frameMaxWidth().frameMaxHeight();
     }
 };
@@ -82,5 +82,5 @@ test "window shows the default greeting" {
     const view = window.body();
     const children = view.kind.stack.children;
     try std.testing.expectEqual(1, children.len);
-    try std.testing.expectEqualStrings("Hello " ++ mod.Base.default_subject, children[0].kind.text.string);
+    try std.testing.expectEqualStrings("Hello " ++ zigbase.Base.default_subject, children[0].kind.text.string);
 }

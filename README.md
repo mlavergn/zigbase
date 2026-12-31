@@ -14,8 +14,10 @@ your own.
   to consumers.
 - **A CLI** (`zbase`): a command that calls the library.
 - **A web console**: a one-page site served locally that calls the library.
-- **A native app** (`ZigBase`): one window drawn with ziggui, built as a macOS
+- **A native app** (`Zig Base`): one window drawn with ziggui, built as a macOS
   `.app`, a Linux executable with a desktop entry, or a Windows program.
+- **Device apps**: the same greeting on Apple TV (`tv/`), iPhone and iPad
+  (`phone/`) and Apple Watch (`watch/`), also drawn with ziggui.
 - **Tests** for each of them, **API docs** generated from the source, and
   **packages**: a `.dmg` on macOS, `.deb` and `.rpm` on Linux.
 
@@ -26,6 +28,9 @@ src/   the library     base.zig    the placeholder feature
 cli/   a command       client.zig  what the command does
 web/   a web console   server.zig  HTTP loop, listen port, browser launch
 app/   a native app    window.zig  the window's view tree (ziggui)
+tv/    an Apple TV app             window.zig, as in app/
+phone/ an iPhone and iPad app      window.zig, as in app/
+watch/ an Apple Watch app          window.zig, as in app/
 ```
 
 `build.zig.zon` names and versions the project; `package.zon` says what it is as
@@ -35,12 +40,15 @@ a product (the app's name and identifier, the package's summary and license).
 
 - Zig 0.17.1.
 - macOS 26.0 or later on Apple silicon, with Xcode's SDK; or Linux; or Windows.
-- The sibling checkouts `../ziggui` (the app's UI toolkit), which the first
-  build clones if missing, and `../styleguide` (the format and lint rules).
-  `make format`, `make lint` and `make validate` need it.
+- The sibling checkout `../ziggui` (the apps' UI toolkit). The build clones it,
+  and the siblings it needs, when missing, and fast-forwards any that has no
+  local changes; run the build again when it says so.
+- The sibling checkout `../styleguide` (the format and lint rules), which you
+  clone yourself. `make format`, `make lint` and `make validate` need it.
+- For the device apps, a Mac whose Xcode has the tvOS, iOS or watchOS platform.
 
-There are no third-party dependencies. The app's SDL3 comes through ziggui and is
-fetched only when the app is built.
+There are no third-party dependencies. The apps' SDL3 comes through ziggui
+and is fetched only when the native, Apple TV or iPhone app is built.
 
 ## Use it
 
@@ -53,6 +61,9 @@ make docs         # the API docs, served locally, opens a browser
 make app          # the native app, built and opened
 make install      # the CLI into ~/.local/bin
 make app-install  # the app into ~/Applications (Linux: ~/.local/bin + desktop entry)
+make tv           # the Apple TV app, in the Simulator
+make phone        # the iPhone and iPad app, in the Simulator
+make watch        # the Apple Watch app, in the Simulator
 ```
 
 ### Platforms and packages
@@ -66,7 +77,10 @@ make windows      # the Windows app, x86_64 and ARM64, under zig-out/<cpu>-windo
 
 Linux and Windows cross-build from any host; `LINUX_ARCHS=aarch64` or
 `WINDOWS_ARCHS=x86_64` builds one CPU. Packages are unsigned, and the Linux ones
-need glibc 2.30 or later. `make help` lists everything else.
+need glibc 2.30 or later.
+
+The device apps run in the Simulator as built. A real device needs a signing
+identity and provisioning profile, which a clone adds.
 
 ## Starting a project from it
 
@@ -79,8 +93,8 @@ need glibc 2.30 or later. `make help` lists everything else.
    names by more than letter case.
 4. Replace `src/base.zig` with the real feature and point the CLI, web console
    and app at it.
-5. No native app? Remove `app/` and the app's build and Makefile pieces —
-   AGENTS.md lists them.
+5. No native app, or no device apps? Remove `app/`, or `tv/`, `phone/` and
+   `watch/`, with their build and Makefile pieces — AGENTS.md lists them.
 
 ## License
 

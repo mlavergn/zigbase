@@ -9,14 +9,14 @@
 ###############################################
 
 # Source roots `make format` and `make lint` cover; set before the include.
-ZIG_DIRS := src cli web app
+ZIG_DIRS := src cli web app tv phone watch
 
 # Optional include to extend the makefile targets
 -include ../styleguide/Makefile.in
 
 .DEFAULT_GOAL := all
 
-.PHONY: all build dist install app-install app run demo macos linux linux-deb windows targets \
+.PHONY: all build dist install app-install app run demo macos linux linux-deb windows tv phone watch targets \
 	test docs tag st open github clone claude clean
 
 # ---------------------------------------------
@@ -65,6 +65,12 @@ WINDOWS_ARCHS ?= x86_64 aarch64
 # glibc requirement in package.zon, kept in step with it. Built against its
 # symbols, a newer one fails to link rather than raising the floor unseen.
 LINUX_GLIBC := 2.30
+
+# The targets `make tv`, `make phone` and `make watch` build: the Simulator's,
+# for the oldest OS each app runs on.
+TV_TARGET ?= aarch64-tvos.26.0-simulator
+PHONE_TARGET ?= aarch64-ios.26.0-simulator
+WATCH_TARGET ?= aarch64-watchos.26.0-simulator
 
 # ---------------------------------------------
 # Primary workflows
@@ -173,6 +179,16 @@ endef
 
 $(foreach cpu,$(LINUX_ARCHS),$(eval $(call LINUX_RULES,$(cpu))))
 $(foreach cpu,$(WINDOWS_ARCHS),$(eval $(call WINDOWS_RULES,$(cpu))))
+
+# The Apple TV, iPhone and iPad, and Apple Watch apps, each built, installed in
+# the Simulator (its booted device, else one it boots) and opened. They need
+# Xcode with that platform; the first tv or phone run fetches and builds SDL3.
+tv:
+	zig build tv-run --release=fast -Dtarget=$(TV_TARGET)
+phone:
+	zig build phone-run --release=fast -Dtarget=$(PHONE_TARGET)
+watch:
+	zig build watch-run --release=fast -Dtarget=$(WATCH_TARGET)
 
 # List every target Zig can build for.
 targets:

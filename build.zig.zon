@@ -1,7 +1,7 @@
 .{
     .name = .zigbase,
     .description = "Zig Base Template",
-    .version = "0.0.13",
+    .version = "0.0.14",
     .fingerprint = 0x306d84a98792d6b2,
     .minimum_zig_version = "0.17.1",
     .paths = .{
@@ -14,8 +14,8 @@
             .lazy = true,
         },
         .zigbuildx = .{
-            .url = "git+https://github.com/mlavergn/zigbuildx?ref=v8.3.0#f2f2a4872eab02236fbfde51d474e776b027aec9",
-            .hash = "zigbuildx-8.3.0-9koPhF20DQB0Z6sr75qvQ60lssvMCiGIOURwPNLghoFg",
+            .url = "git+https://github.com/mlavergn/zigbuildx?ref=v9.0.0#f6259cf8187cd9bc1e81e3e8335920bc85dfcfdf",
+            .hash = "zigbuildx-9.0.0-9koPhEQUEADfPBw5p2sJcuuqqHO9ZlJ2YNYBiniw5_lx",
         },
     },
 }

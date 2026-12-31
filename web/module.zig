@@ -6,7 +6,7 @@
 const std = @import("std");
 const log = std.log.scoped(.zigbase_web_module);
 
-/// The console's single-threaded HTTP listener.
+/// The console's HTTP listener.
 pub const Server = @import("server.zig").Server;
 
 // -----------------------------------------------------------------------------
